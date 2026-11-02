@@ -1,0 +1,75 @@
+{{define "content"}}<h1>Import titulů</h1>
+<p class="hint">Seznam toho, co chceme mít v katalogu. Import hledá na DAFilms a pak na přehraj.to, stáhne obrázky a složí náhledy a doplní katalog. Přehraj.to pustí jen asi 5 dotazů za minutu, takže to trvá. Průběh se ukládá, po restartu se pokračuje.</p>
+
+<div id="importer" data-csrf="{{.CSRF}}" data-state="/admin/importer/state.json" data-process="/admin/importer/process">
+<div class="cards">
+  <div class="card"><b id="c-done">0</b><span>v katalogu</span></div>
+  <div class="card"><b id="c-pend">0</b><span>ve frontě / rozpracováno</span></div>
+  <div class="card"><b id="c-inc">0</b><span>něco chybí</span></div>
+  <div class="card"><b id="c-bad">0</b><span>nenalezeno / chyba</span></div>
+  <div class="card"><b id="b-text">–</b><span>rozpočet přehraj.to</span><div class="meter"><i id="b-bar"></i></div><span id="b-next"></span></div>
+</div>
+<div class="toolbar" id="filters"></div>
+<div class="toolbar">
+  <button class="btn small" type="button" id="sel-shown">Vybrat zobrazené</button>
+  <button class="btn small" type="button" id="sel-none">Zrušit výběr</button>
+  <span class="dim" id="sel-count"></span>
+  <span class="grow"></span>
+  <button class="btn small primary" type="button" id="do-fill" disabled title="Zpracuje vybrané znovu (z cache) a doplní do katalogu, co chybí">Doplnit vybrané</button>
+  <button class="btn small" type="button" id="do-fresh" disabled title="Totéž, ale hledání na přehraj.to proběhne znovu bez cache">Hledat znovu</button>
+  <button class="btn small" type="button" id="do-all" title="Zařadí všechno, co ještě není hotové">Zpracovat nehotové</button>
+</div>
+<div class="hint" id="msg"></div>
+<div class="tablewrap"><table class="importer">
+  <thead><tr>
+    <th class="c"><input type="checkbox" id="all" aria-label="Vybrat vše zobrazené"></th>
+    <th>Titul</th><th>Stav</th><th>Zdroj</th>
+    <th class="c">Kat.</th><th class="c">Plakát</th><th class="c">Preview</th><th class="c">Délka</th>
+    <th class="c" title="Díly s plakátem / s preview / všech">Díly</th><th>Chybí / poznámka</th><th></th>
+  </tr></thead>
+  <tbody id="rows"></tbody>
+</table></div>
+<h2>Log</h2>
+<pre class="log" id="log"></pre>
+</div>
+
+<h2>{{if .Editing}}Upravit položku{{else}}Přidat do seznamu{{end}}</h2>
+<form method="post" action="/admin/importer/save">{{template "csrf" .CSRF}}
+<input type="hidden" name="old_key" value="{{.Form.OldKey}}">
+<div class="row2">
+<label class="field"><span class="label">Název k hledání</span><input type="text" name="name" value="{{.Form.Name}}" required></label>
+<label class="field"><span class="label">Druh</span><select name="kind"><option value="film"{{if eq .Form.Kind "film"}} selected{{end}}>Film</option><option value="series"{{if eq .Form.Kind "series"}} selected{{end}}>Seriál</option></select></label>
+</div>
+<div class="row2">
+<label class="field"><span class="label">Název v katalogu (prázdné = stejný)</span><input type="text" name="title" value="{{.Form.Title}}"></label>
+<label class="field"><span class="label">Kde hledat</span><select name="source"><option value=""{{if eq .Form.Source ""}} selected{{end}}>DAFilms, pak přehraj.to</option><option value="dafilms"{{if eq .Form.Source "dafilms"}} selected{{end}}>Jen DAFilms</option><option value="prehraj"{{if eq .Form.Source "prehraj"}} selected{{end}}>Jen přehraj.to</option></select></label>
+</div>
+<div class="row2">
+<label class="field"><span class="label">Další názvy (čárkou)</span><input type="text" name="aka" value="{{.Form.Aka}}"></label>
+<label class="field"><span class="label">Vyloučená slova (čárkou)</span><input type="text" name="exclude" value="{{.Form.Exclude}}"></label>
+</div>
+<div class="row2">
+<label class="field"><span class="label">Štítky (čárkou)</span><input type="text" name="tags" value="{{.Form.Tags}}"></label>
+<label class="field"><span class="label">Jazyk zvuku (prázdné = cs, „-“ = žádný)</span><input type="text" name="lang" value="{{.Form.Lang}}"></label>
+</div>
+<div class="row2">
+<label class="field"><span class="label">Rok</span><input type="text" inputmode="numeric" name="year" value="{{.Form.Year}}"></label>
+<label class="field"><span class="label">Nejmenší věk</span><input type="text" inputmode="numeric" name="age" value="{{.Form.Age}}"></label>
+</div>
+<div class="row2">
+<label class="field"><span class="label">Seriál: počty dílů řad (např. 26,26; prázdné = zjistit)</span><input type="text" name="eps" value="{{.Form.Eps}}"></label>
+<label class="field"><span class="label">Film: nejmenší délka záznamu v minutách (prázdné = 40)</span><input type="text" inputmode="numeric" name="min_min" value="{{.Form.MinMin}}"></label>
+</div>
+<label class="field"><span class="label">Popis</span><textarea name="desc" rows="2">{{.Form.Desc}}</textarea></label>
+<label class="check"><input type="checkbox" name="dub"{{if .Form.Dub}} checked{{end}}> Upřednostnit a označit jako dabing</label>
+<label class="check"><input type="checkbox" name="queue" checked> Hned zařadit do zpracování</label>
+<ul class="hint"><li>U filmů zadej rok a nejmenší délku, jinak se může spárovat krátký film stejného jména.</li><li>Seriál vznikne, jen když se najde víc dílů.</li></ul>
+<div class="actions"><button class="btn primary" type="submit">Uložit</button>{{if .Editing}}<a class="btn" href="/admin/importer">Zrušit</a><a class="btn danger" href="/admin/importer/delete?key={{.Form.OldKey}}">Odebrat ze seznamu</a>{{end}}</div>
+</form>
+
+<h2>Seznam jako YAML</h2>
+<form method="post" action="/admin/importer/yaml">{{template "csrf" .CSRF}}
+<label class="field"><span class="label">Vložit seznam (přidá položky, stejný název se přepíše)</span><textarea name="yaml" rows="6" placeholder="- {name: Můj soused Totoro, kind: film, year: 1988, dub: true, min_min: 60}"></textarea></label>
+<div class="actions"><button class="btn" type="submit">Načíst</button><a class="btn" href="/admin/importer/export.yaml">Stáhnout seznam (YAML)</a></div>
+</form>{{end}}
+{{define "scripts"}}<script src="/js/importer.js"></script>{{end}}

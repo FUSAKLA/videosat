@@ -1,0 +1,13 @@
+{{define "content"}}<h1>Nastavení</h1>
+<table>
+<tr><th>Počet titulů</th><td>{{.Stats.Titles}}</td></tr>
+<tr><th>Soubory médií</th><td>{{.Stats.MediaFiles}} ({{.Media}})</td></tr>
+<tr><th>Volné místo na disku</th><td>{{.Free}}</td></tr>
+<tr><th>Verze aplikace</th><td>{{.Version}}</td></tr></table>
+<h2>Vzhled katalogu na projektoru</h2>
+<form method="post" action="/admin/settings">{{template "csrf" .CSRF}}
+<label class="field"><span class="label">Motiv</span><select name="theme"><option value="dark"{{if eq .Theme "dark"}} selected{{end}}>Tmavý (ztlumený)</option><option value="light"{{if eq .Theme "light"}} selected{{end}}>Světlý</option></select></label>
+<label class="field"><span class="label">Dlouhé seznamy</span><select name="paging"><option value="pages"{{if eq .Paging "pages"}} selected{{end}}>Stránky (tlačítka Předchozí / Další)</option><option value="scroll"{{if eq .Paging "scroll"}} selected{{end}}>Posun (všechno na jedné stránce, rolování)</option></select></label>
+<p class="hint">Co je pohodlnější, záleží na ovladači projektoru; zkus obojí. Pozadí katalogu se nastavuje v sekci Média.</p>
+<div class="actions"><button class="btn primary" type="submit">Uložit</button></div></form>
+<h2>Záloha</h2><div class="actions"><a class="btn" href="/api/v1/admin/backup">Stáhnout zálohu databáze</a></div>{{end}}

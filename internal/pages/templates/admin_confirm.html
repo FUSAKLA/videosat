@@ -1,0 +1,3 @@
+{{define "content"}}<h1>Potvrzení</h1><p>{{.Message}}</p>
+<form method="post" action="{{.Action}}">{{template "csrf" .CSRF}}{{range .Hidden}}<input type="hidden" name="{{index . 0}}" value="{{index . 1}}">{{end}}
+<div class="actions"><button class="btn danger" type="submit">{{.Label}}</button><a class="btn" href="{{.Back}}">Zrušit</a></div></form>{{end}}

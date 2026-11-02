@@ -1,0 +1,18 @@
+[Unit]
+Description=Katalog
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=katalog
+EnvironmentFile=/etc/katalog.env
+Environment=GOMEMLIMIT=200MiB
+ExecStart=/usr/local/bin/katalog serve
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/katalog
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

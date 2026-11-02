@@ -1,0 +1,177 @@
+package pages
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"katalog/internal/auth"
+	"katalog/internal/db"
+	"katalog/internal/media"
+	"katalog/internal/model"
+)
+
+// NavItem is an item of the administration navigation.
+type NavItem struct{ Label, Href, Key string }
+
+var adminNav = []NavItem{
+	{"Tituly", "/admin/titles", "titles"}, {"Štítky", "/admin/tags", "tags"}, {"Pozadí", "/admin/media", "media"},
+	{"Import", "/admin/importer", "importer"}, {"Nastavení", "/admin/settings", "settings"},
+}
+
+// adminBase is the common base of the administration pages.
+type adminBase struct {
+	Title  string
+	Active string
+	Nav    []NavItem
+	CSRF   string
+	Flash  string
+	Error  string
+}
+
+func (p *Pages) base(r *http.Request, sid, title, active string) adminBase {
+	b := adminBase{Title: title, Active: active, Nav: adminNav, CSRF: p.Auth.CSRFToken(sid), Flash: r.URL.Query().Get("ok"), Error: r.URL.Query().Get("err")}
+	return b
+}
+
+// adminHandler requires a PIN login (cookie) and, for POST, a valid CSRF token.
+type adminHandler func(w http.ResponseWriter, r *http.Request, sid string)
+
+func (p *Pages) guard(h adminHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if p.Auth.Check(r) != auth.Session {
+			http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
+			return
+		}
+		sid := auth.SessionID(r)
+		if r.Method == http.MethodPost {
+			limit := p.Cfg.MaxUploadBytes() + formMemory
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+			var err error
+			if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+				err = r.ParseMultipartForm(formMemory)
+			} else {
+				err = r.ParseForm()
+			}
+			if err != nil {
+				p.adminError(w, r, sid, http.StatusRequestEntityTooLarge, "Požadavek je příliš velký nebo neplatný.")
+				return
+			}
+			if !p.Auth.ValidCSRF(sid, r.PostFormValue("_csrf")) {
+				p.adminError(w, r, sid, http.StatusForbidden, "Neplatný bezpečnostní token. Načti stránku znovu.")
+				return
+			}
+		}
+		h(w, r, sid)
+	}
+}
+
+type errorPage struct {
+	adminBase
+	Message string
+}
+
+func (p *Pages) adminError(w http.ResponseWriter, r *http.Request, sid string, status int, msg string) {
+	p.render(w, status, "admin_error.html", errorPage{adminBase: p.base(r, sid, "Chyba", ""), Message: msg})
+}
+
+// serverError logs an internal error and shows a generic message.
+func (p *Pages) serverError(w http.ResponseWriter, r *http.Request, sid string, err error) {
+	p.Log.Error("admin", "path", r.URL.Path, "error", err)
+	p.adminError(w, r, sid, http.StatusInternalServerError, "Interní chyba serveru.")
+}
+
+func (p *Pages) notFound(w http.ResponseWriter, r *http.Request, sid string) {
+	p.adminError(w, r, sid, http.StatusNotFound, "Záznam neexistuje.")
+}
+
+// redirectOK redirects (Post/Redirect/Get) with a short confirmation.
+func redirectOK(w http.ResponseWriter, r *http.Request, to, msg string) {
+	sep := "?"
+	frag := ""
+	if i := strings.Index(to, "#"); i >= 0 {
+		to, frag = to[:i], to[i:]
+	}
+	if strings.Contains(to, "?") {
+		sep = "&"
+	}
+	if msg != "" {
+		to += sep + "ok=" + url.QueryEscape(msg)
+	}
+	http.Redirect(w, r, to+frag, http.StatusSeeOther)
+}
+
+func (p *Pages) reloadOrFail(w http.ResponseWriter, r *http.Request, sid string) bool {
+	if err := p.Reload(r.Context()); err != nil {
+		p.serverError(w, r, sid, err)
+		return false
+	}
+	return true
+}
+
+// fieldErrors converts a write error to field descriptions and a possible link to the duplicate.
+func fieldErrors(err error) (fields map[string]string, dupHref, general string) {
+	var fe model.FieldErrors
+	var dup *db.DuplicateError
+	var inv *media.InvalidError
+	switch {
+	case errors.As(err, &fe):
+		return fe, "", ""
+	case errors.As(err, &dup):
+		return map[string]string{"url": "Tento odkaz už v katalogu je: " + dup.Existing.Name}, "/admin/titles/" + itoa(dup.Existing.TitleID), ""
+	case errors.As(err, &inv):
+		return nil, "", inv.Msg
+	case errors.Is(err, media.ErrTooLarge), errors.Is(err, media.ErrUnsupported):
+		return nil, "", err.Error()
+	}
+	return nil, "", ""
+}
+
+func (p *Pages) mountAdmin(mux *http.ServeMux) {
+	mux.HandleFunc("GET /admin/{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin/titles", http.StatusSeeOther)
+	})
+	mux.HandleFunc("GET /admin/login", p.loginPage)
+	mux.HandleFunc("POST /admin/login", p.loginSubmit)
+	mux.HandleFunc("POST /admin/logout", p.guard(p.logout))
+
+	mux.HandleFunc("GET /admin/titles", p.guard(p.titlesList))
+	mux.HandleFunc("GET /admin/titles/new", p.guard(p.titleNew))
+	mux.HandleFunc("POST /admin/titles", p.guard(p.titleCreate))
+	mux.HandleFunc("GET /admin/titles/{id}", p.guard(p.titleEdit))
+	mux.HandleFunc("POST /admin/titles/{id}", p.guard(p.titleUpdate))
+	mux.HandleFunc("GET /admin/titles/{id}/delete", p.guard(p.titleDeleteConfirm))
+	mux.HandleFunc("POST /admin/titles/{id}/delete", p.guard(p.titleDelete))
+
+	mux.HandleFunc("POST /admin/titles/{id}/seasons", p.guard(p.seasonAdd))
+	mux.HandleFunc("POST /admin/seasons/{id}", p.guard(p.seasonUpdate))
+	mux.HandleFunc("GET /admin/seasons/{id}/delete", p.guard(p.seasonDeleteConfirm))
+	mux.HandleFunc("POST /admin/seasons/{id}/delete", p.guard(p.seasonDelete))
+	mux.HandleFunc("POST /admin/seasons/{id}/episodes", p.guard(p.episodesBulk))
+	mux.HandleFunc("POST /admin/episodes/{id}", p.guard(p.episodeUpdate))
+	mux.HandleFunc("GET /admin/episodes/{id}/delete", p.guard(p.episodeDeleteConfirm))
+	mux.HandleFunc("POST /admin/episodes/{id}/delete", p.guard(p.episodeDelete))
+
+	mux.HandleFunc("GET /admin/tags", p.guard(p.tagsList))
+	mux.HandleFunc("POST /admin/tags/{id}", p.guard(p.tagRename))
+	mux.HandleFunc("GET /admin/tags/{id}/delete", p.guard(p.tagDeleteConfirm))
+	mux.HandleFunc("POST /admin/tags/{id}/delete", p.guard(p.tagDelete))
+
+	mux.HandleFunc("GET /admin/media", p.guard(p.mediaList))
+	mux.HandleFunc("POST /admin/media", p.guard(p.mediaUpload))
+	mux.HandleFunc("GET /admin/media/{file}/delete", p.guard(p.mediaDeleteConfirm))
+	mux.HandleFunc("POST /admin/media/{file}/delete", p.guard(p.mediaDelete))
+	mux.HandleFunc("POST /admin/background", p.guard(p.backgroundSet))
+
+	mux.HandleFunc("GET /admin/importer", p.guard(p.importerPage))
+	mux.HandleFunc("GET /admin/importer/state.json", p.guard(p.importerState))
+	mux.HandleFunc("POST /admin/importer/save", p.guard(p.importerSave))
+	mux.HandleFunc("GET /admin/importer/delete", p.guard(p.importerDeleteConfirm))
+	mux.HandleFunc("POST /admin/importer/delete", p.guard(p.importerDelete))
+	mux.HandleFunc("POST /admin/importer/process", p.guard(p.importerProcess))
+	mux.HandleFunc("POST /admin/importer/yaml", p.guard(p.importerImportYAML))
+	mux.HandleFunc("GET /admin/importer/export.yaml", p.guard(p.importerExportYAML))
+	mux.HandleFunc("GET /admin/settings", p.guard(p.settingsPage))
+	mux.HandleFunc("POST /admin/settings", p.guard(p.settingsSave))
+}

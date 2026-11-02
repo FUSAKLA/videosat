@@ -1,0 +1,23 @@
+{{define "csrf"}}<input type="hidden" name="_csrf" value="{{.}}">{{end}}
+{{define "content"}}{{end}}
+{{define "base"}}<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} – Katalog</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/admin.css">
+</head>
+<body>
+{{if .Nav}}<nav class="nav"><a class="to-catalog" href="/">Katalog</a>{{range .Nav}}<a href="{{.Href}}"{{if eq .Key $.Active}} class="active"{{end}}>{{.Label}}</a>{{end}}
+<form method="post" action="/admin/logout">{{template "csrf" .CSRF}}<button type="submit">Odhlásit</button></form></nav>{{end}}
+<main>
+{{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
+{{if .Error}}<div class="flash bad">{{.Error}}</div>{{end}}
+{{template "content" .}}
+</main>
+{{block "scripts" .}}{{end}}
+</body>
+</html>
+{{end}}

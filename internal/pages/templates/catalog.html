@@ -1,0 +1,25 @@
+{{define "head"}}<header class="head">
+<div class="bar">{{template "search" .}}
+<div class="group"><span class="count">{{.Count}}</span><div class="seg">{{range .Views}}{{template "btn" .}}{{end}}</div><a class="btn icon" href="/admin/" title="Administrace" aria-label="Administrace">⚙</a></div>
+</div>
+<div class="bar chips-bar"><div class="group">{{template "btn" .Reset}}{{range .Durs}}{{template "btn" .}}{{end}}<span class="sep"></span>{{range .TagChips}}{{template "btn" .}}{{end}}{{if .HasMoreTags}}{{template "btn" .MoreTags}}{{end}}</div></div>
+</header>{{end}}
+{{define "main"}}{{if .Message}}<main class="state"><p>{{.Message}}</p>{{with .MessageBtn}}{{template "btn" .}}{{end}}</main>
+{{else if .List}}<main class="list {{.GridClass}}">
+{{range .Tiles}}<div class="li"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
+<a class="card-link" href="{{.Detail}}"{{if .External}} rel="noopener noreferrer"{{end}} aria-label="{{if .External}}Přehrát {{end}}{{.Name}}"></a>
+<div class="li-box"><div class="li-thumb{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}</div>
+<div class="li-main"><span class="li-name">{{.Name}}</span><span class="li-meta">{{.Meta}}</span></div>
+{{template "src" .Src}}{{with .Badge}}<span class="badge {{.Class}}" title="{{.Text}}">{{.Short}}</span>{{end}}{{if .External}}<span class="tile-play is-indicator">{{template "play"}}</span>{{else if .Play}}<a class="tile-play" href="{{.Play}}" rel="noopener noreferrer" aria-label="{{.PlayLabel}}">{{template "play"}}</a>{{else}}<span class="li-end"></span>{{end}}</div>
+</div>
+{{end}}</main>
+{{else}}<main class="grid {{.GridClass}}">
+{{range .Tiles}}<div class="cell"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
+<a class="card-link" href="{{.Detail}}"{{if .External}} rel="noopener noreferrer"{{end}} aria-label="{{if .External}}Přehrát {{end}}{{.Name}}"></a>
+<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}<div class="tags">{{with .Badge}}<span class="badge {{.Class}}" title="{{.Text}}">{{.Short}}</span>{{end}}</div>{{if .Strip}}<div class="strip">{{if not .External}}{{template "stack"}}{{end}}<span>{{.Strip}}</span></div>{{end}}</div>
+<div class="cap"><div class="name">{{.Name}}</div><div class="metarow"><div class="meta">{{.Meta}}</div>{{template "src" .Src}}</div></div>
+{{if .Play}}<a class="tile-play" href="{{.Play}}" rel="noopener noreferrer" aria-label="{{.PlayLabel}}">{{template "play"}}</a>{{end}}
+</div>
+{{end}}</main>
+{{end}}{{end}}
+{{define "footer"}}{{if not .Pager.Off}}<footer>{{template "pager" .Pager}}</footer>{{end}}{{end}}

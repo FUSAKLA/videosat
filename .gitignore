@@ -1,0 +1,10 @@
+# sestavené binárky
+dist/
+
+# lokální data aplikace (databáze, média)
+dev-data/
+
+
+# nastavení agenta a devcontaineru
+.claude/
+.devcontainer/

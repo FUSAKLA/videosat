@@ -1,0 +1,7 @@
+{{define "head"}}<header class="head"><div class="bar"><div class="group"><a class="btn back" href="{{.Back}}">Zpět</a><h1>{{.Heading}}</h1></div></div></header>{{end}}
+{{define "main"}}{{if .Message}}<main class="state"><p>{{.Message}}</p></main>
+{{else}}<main class="chips {{.GridClass}}">
+{{range .Chips}}<a class="pcell{{if .Zero}} is-zero{{end}}"{{if not .Zero}} href="{{.Href}}"{{end}}><span class="chip{{if .On}} is-on{{end}}{{if .Zero}} is-zero{{end}}"><span class="chip-label">{{.Label}}</span><small>{{.Count}}</small></span></a>
+{{end}}</main>
+{{end}}{{end}}
+{{define "footer"}}<footer class="sticky-foot"><div class="pager">{{if .Pager.Off}}<div class="label"></div>{{else}}<div class="label">Strana {{.Pager.Page}} / {{.Pager.Pages}}</div><div class="group">{{template "btn" .Pager.Prev}}{{template "btn" .Pager.Next}}</div>{{end}}<div class="end group">{{template "btn" .Clear}}{{template "btn" .Done}}</div></div></footer>{{end}}

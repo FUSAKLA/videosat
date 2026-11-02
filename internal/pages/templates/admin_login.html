@@ -1,0 +1,6 @@
+{{define "content"}}<form class="login" method="post" action="/admin/login">
+<h1>Katalog – administrace</h1>
+<label class="field"><span class="label">PIN</span><input type="password" name="pin" inputmode="numeric" autocomplete="current-password" required autofocus></label>
+{{if .Message}}<div class="error">{{.Message}}</div>{{end}}
+<div class="actions"><button class="btn primary" type="submit">Přihlásit</button></div>
+</form>{{end}}

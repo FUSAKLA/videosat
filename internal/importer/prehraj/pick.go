@@ -1,0 +1,193 @@
+package prehraj
+
+import (
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+var foldMap = strings.NewReplacer(
+	"á", "a", "ä", "a", "č", "c", "ď", "d", "é", "e", "ě", "e", "ë", "e", "í", "i", "ľ", "l", "ĺ", "l",
+	"ň", "n", "ó", "o", "ö", "o", "ô", "o", "ř", "r", "š", "s", "ť", "t", "ú", "u", "ů", "u", "ü", "u",
+	"ý", "y", "ž", "z",
+)
+
+// fold: lowercase without Czech diacritics (for searching and comparing names).
+func fold(s string) string { return foldMap.Replace(strings.ToLower(s)) }
+
+var (
+	reSxE      = regexp.MustCompile(`(?i)\bs(\d{1,2})\s*e(\d{1,3})\b`)
+	reNxM      = regexp.MustCompile(`\b(\d{1,2})x(\d{1,3})\b`)
+	reDil      = regexp.MustCompile(`(?i)\b(\d{1,3})\.\s*díl\b|\bdíl\s*(\d{1,3})\b`)
+	reLeadNum  = regexp.MustCompile(`^\s*\(?(\d{1,3})\)?\s*(?:[.\-–)]\s|\.\p{L})`)
+	reParenNum = regexp.MustCompile(`\((\d{1,3})\)`)
+	reNoise    = regexp.MustCompile(`(?i)\b(s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3}|\d{3,4}p|cs|cz|czech|dabing|dab|dvbt|dvb-t|hd|hdtv|avi|mpg|mp4|mkv|romin|webrip|dvdrip)\b|\(romin\)|_`)
+	reDub      = regexp.MustCompile(`(?i)\b(cs|cz|dabing|dab|cesky|česky)\b|cz[ _-]?dab|dvbt_cz`)
+	reQuality  = regexp.MustCompile(`(?i)\b(\d{3,4})p\b`)
+	reBad      = regexp.MustCompile(`(?i)\b(trailer|upoutávka|upoutavka|ukázka|ukazka|sample|making of|rozhovor|kompletní|kompletni|všechny díly|vsechny dily|řada)\b`)
+)
+
+// Episode is a recognized episode (season 0 = unknown).
+type Episode struct {
+	Season, Number int
+}
+
+// parseEpisode recognizes the season and episode number from a recording name.
+func parseEpisode(title string) (Episode, bool) {
+	if m := reSxE.FindStringSubmatch(title); m != nil {
+		return Episode{atoi(m[1]), atoi(m[2])}, true
+	}
+	if m := reNxM.FindStringSubmatch(title); m != nil {
+		return Episode{atoi(m[1]), atoi(m[2])}, true
+	}
+	if m := reDil.FindStringSubmatch(title); m != nil {
+		n := m[1]
+		if n == "" {
+			n = m[2]
+		}
+		return Episode{1, atoi(n)}, true
+	}
+	if m := reLeadNum.FindStringSubmatch(title); m != nil {
+		return Episode{1, atoi(m[1])}, true
+	}
+	if m := reParenNum.FindStringSubmatch(title); m != nil {
+		return Episode{1, atoi(m[1])}, true
+	}
+	return Episode{}, false
+}
+
+func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
+
+// matchesName checks that all words of the searched name are in the recording name.
+func matchesName(name, title string) bool {
+	t := fold(title)
+	for _, w := range strings.Fields(fold(name)) {
+		if !strings.Contains(t, w) {
+			return false
+		}
+	}
+	return true
+}
+
+var smallWords = map[string]bool{"a": true, "i": true, "o": true, "u": true, "s": true, "v": true, "z": true, "k": true, "na": true, "do": true,
+	"se": true, "si": true, "je": true, "ve": true, "ze": true, "po": true, "pro": true, "za": true, "od": true, "ke": true, "to": true, "že": true,
+	"aby": true, "jak": true, "ale": true, "nebo": true}
+
+// sentenceCase fixes "Every Word Capitalized" (common in recording names): conjunctions and prepositions are lowered.
+func sentenceCase(s string) string {
+	words := strings.Fields(s)
+	if len(words) < 3 {
+		return s
+	}
+	for _, w := range words {
+		if r := []rune(w); len(r) > 0 && !(r[0] >= 'A' && r[0] <= 'Z' || strings.ContainsRune("ÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ", r[0])) && len(r) > 2 {
+			return s // already written naturally
+		}
+	}
+	for i, w := range words {
+		if i > 0 && smallWords[strings.ToLower(w)] {
+			words[i] = strings.ToLower(w)
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// hasRealName says whether the episode name is not just the fallback "Díl N".
+func hasRealName(name string, ep Episode) bool { return name != fmt.Sprintf("Díl %d", ep.Number) }
+
+func isPunct(w string) bool { return strings.Trim(w, "-–—.:,_") == "" }
+
+// episodeName removes from the recording name the series name (any of the phrases in phrases, only from the start),
+// episode numbers and technical markers; the rest is the episode name.
+func episodeName(phrases []string, title string, ep Episode) string {
+	s := reLeadNum.ReplaceAllString(title, " ")
+	for _, ph := range phrases { // "Čarodějné-pohádky-" (spaces replaced by hyphens) -> "Čarodějné pohádky "
+		if h := strings.ReplaceAll(ph, " ", "-"); h != ph {
+			s = regexp.MustCompile(`(?i)`+regexp.QuoteMeta(h)).ReplaceAllString(s, ph+" ")
+		}
+	}
+	var words []string
+	for _, w := range strings.Fields(s) {
+		if !isPunct(w) {
+			words = append(words, w)
+		}
+	}
+	best := 0
+	for _, ph := range phrases {
+		var pw []string
+		for _, w := range strings.Fields(ph) {
+			if !isPunct(w) {
+				pw = append(pw, w)
+			}
+		}
+		i := 0
+		for ; i < len(words) && i < len(pw) && fold(strings.Trim(words[i], ":,-")) == fold(strings.Trim(pw[i], ":,-")); i++ {
+		}
+		if i == len(pw) && i > best {
+			best = i
+		}
+	}
+	s = strings.Join(words[best:], " ")
+	s = reSxE.ReplaceAllString(s, " ")
+	s = reNxM.ReplaceAllString(s, " ")
+	s = reDil.ReplaceAllString(s, " ")
+	s = reParenNum.ReplaceAllString(s, " ")
+	s = reNoise.ReplaceAllString(s, " ")
+	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Trim(s, " -–.()[]:,")
+	if s == "" || regexp.MustCompile(`^\d+$`).MatchString(s) {
+		return fmt.Sprintf("Díl %d", ep.Number)
+	}
+	return sentenceCase(s)
+}
+
+// score rates a candidate: quality, dubbing, size (a quality proxy) and agreement with the median duration.
+func score(r Result, medianSec int, wantDub bool) float64 {
+	s := math.Log10(math.Max(r.MB, 1))
+	if m := reQuality.FindStringSubmatch(r.Title); m != nil {
+		switch atoi(m[1]) {
+		case 1080, 1440, 2160:
+			s += 1.5
+		case 720:
+			s += 1
+		}
+	}
+	if wantDub && reDub.MatchString(r.Title) {
+		s += 3
+	}
+	if medianSec > 0 {
+		dev := math.Abs(float64(r.Dur-medianSec)) / float64(medianSec)
+		if dev > 0.25 {
+			s -= 5 // a duration different from the other copies: probably another cut or a mistake
+		}
+	}
+	if reBad.MatchString(r.Title) {
+		s -= 10
+	}
+	return s
+}
+
+func medianDur(rs []Result) int {
+	var d []int
+	for _, r := range rs {
+		if r.Dur > 0 {
+			d = append(d, r.Dur)
+		}
+	}
+	if len(d) == 0 {
+		return 0
+	}
+	sort.Ints(d)
+	return d[len(d)/2]
+}
+
+// best picks the best candidate; it returns the ranked list (best first).
+func rank(rs []Result, wantDub bool) []Result {
+	med := medianDur(rs)
+	out := append([]Result(nil), rs...)
+	sort.SliceStable(out, func(i, j int) bool { return score(out[i], med, wantDub) > score(out[j], med, wantDub) })
+	return out
+}

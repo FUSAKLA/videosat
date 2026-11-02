@@ -1,0 +1,66 @@
+{{define "err"}}{{if .}}<div class="error">{{.}}</div>{{end}}{{end}}
+{{define "choices"}}<div class="choices">
+<label class="choice"><input type="radio" name="{{.Name}}" value=""{{if not .Current}} checked{{end}}><span>žádný</span></label>
+{{range .Items}}<label class="choice"><input type="radio" name="{{$.Name}}" value="{{.File}}"{{if .Selected}} checked{{end}}><span class="frame"><img src="{{.URL}}" alt="" loading="lazy"></span></label>{{end}}</div>{{end}}
+{{define "content"}}<h1>{{if .ID}}Titul: {{.Form.Name}}{{else}}Nový titul{{end}}</h1>
+{{if not .ID}}<div class="seg">{{range .Types}}<a class="segbtn{{if .On}} on{{end}}" href="{{.Href}}">{{.Label}}</a>{{end}}</div>{{end}}
+{{if .General}}<div class="error">{{.General}}</div>{{end}}
+<form method="post" enctype="multipart/form-data" action="{{if .ID}}/admin/titles/{{.ID}}{{else}}/admin/titles{{end}}">
+{{template "csrf" .CSRF}}<input type="hidden" name="type" value="{{.Form.Type}}">
+<label class="field"><span class="label">Název</span><input type="text" name="name" value="{{.Form.Name}}" required>{{template "err" index .Fields "name"}}</label>
+<label class="field"><span class="label">Původní název</span><input type="text" name="original_name" value="{{.Form.OriginalName}}">{{template "err" index .Fields "original_name"}}</label>
+<label class="field"><span class="label">Popis</span><textarea name="description">{{.Form.Description}}</textarea>{{template "err" index .Fields "description"}}</label>
+<div class="row3">
+<label class="field"><span class="label">Rok</span><input type="number" name="year" value="{{.Form.Year}}" min="1880" max="2100">{{template "err" index .Fields "year"}}</label>
+<label class="field"><span class="label">Věk od</span><input type="number" name="age_min" value="{{.Form.AgeMin}}" min="0" max="18">{{template "err" index .Fields "age_min"}}</label>
+{{if not .IsSeries}}<label class="field"><span class="label">Délka (min)</span><input type="number" name="runtime_min" value="{{.Form.RuntimeMin}}" min="1" max="600">{{template "err" index .Fields "runtime_min"}}</label>{{end}}
+</div>
+<div class="row2">
+<label class="field"><span class="label">Jazyk zvuku</span><input type="text" name="audio_lang" value="{{.Form.AudioLang}}" list="langs" maxlength="2" placeholder="cs">{{template "err" index .Fields "audio_lang"}}</label>
+<label class="field"><span class="label">Titulky (kódy oddělené čárkou)</span><input type="text" name="subtitle_langs" value="{{.Form.SubtitleLangs}}" placeholder="cs, en">{{template "err" index .Fields "subtitle_langs"}}</label>
+</div>
+<datalist id="langs"><option value="cs"><option value="sk"><option value="en"><option value="de"></datalist>
+<label class="check"><input type="checkbox" name="is_dubbed" value="1"{{if .Form.IsDubbed}} checked{{end}}> Dabing</label>
+{{if not .IsSeries}}<label class="field"><span class="label">URL{{if .Source}} <span class="pill">{{.Source}}</span>{{end}}</span><input type="url" name="url" value="{{.Form.URL}}" required>
+{{template "err" index .Fields "url"}}{{if .DupHref}}<a href="{{.DupHref}}">Otevřít existující</a>{{end}}</label>{{end}}
+<div class="row2">
+<label class="field"><span class="label">ČSFD (%)</span><input type="number" name="csfd_percent" value="{{.Form.CsfdPercent}}" min="0" max="100">{{template "err" index .Fields "csfd_percent"}}</label>
+<label class="field"><span class="label">Odkaz na ČSFD</span><input type="url" name="csfd_url" value="{{.Form.CsfdURL}}">{{template "err" index .Fields "csfd_url"}}</label>
+</div>
+<label class="field"><span class="label">Štítky (oddělené čárkou, max. 20)</span><input type="text" name="tags" value="{{.Form.Tags}}">{{template "err" index .Fields "tags"}}</label>
+<h2>Hlavní obrázek</h2><p class="hint">{{index .Limits "poster"}}. Náhled se ořezává na 16:9.</p>
+{{template "choices" (dict "Name" "poster_file" "Items" .Posters "Current" .Form.PosterFile)}}
+<label class="field"><span class="label">nebo nahrát nový</span><input type="file" name="poster_upload" accept="image/jpeg,image/png,image/webp"></label>{{template "err" index .Fields "poster_file"}}
+<h2>GIF náhled</h2><p class="hint">{{index .Limits "preview"}}.</p>
+{{template "choices" (dict "Name" "preview_file" "Items" .Previews "Current" .Form.PreviewFile)}}
+<label class="field"><span class="label">nebo nahrát nový</span><input type="file" name="preview_upload" accept="image/gif"></label>{{template "err" index .Fields "preview_file"}}
+<div class="actions"><button class="btn primary" type="submit">Uložit</button>{{if .ID}}<a class="btn danger" href="/admin/titles/{{.ID}}/delete">Smazat</a>{{end}}<a class="btn" href="/admin/titles">Zrušit</a></div>
+</form>
+{{if and .ID .IsSeries}}
+<h2>Řady</h2>
+{{range .Seasons}}<details id="season-{{.ID}}"{{if or $.Flash $.Error}} open{{end}}><summary>{{.Number}}. řada{{if .Name}} – {{.Name}}{{end}} <span class="dim">&nbsp;({{len .Episodes}})</span></summary>
+<form class="toolbar" method="post" action="/admin/seasons/{{.ID}}">{{template "csrf" $.CSRF}}
+<input type="number" name="number" value="{{.Number}}" min="1" max="9999" aria-label="Číslo řady"><input type="text" name="name" value="{{.Name}}" placeholder="Název řady (nepovinný)" aria-label="Název řady">
+<button class="btn small" type="submit">Uložit řadu</button><a class="btn small danger" href="/admin/seasons/{{.ID}}/delete">Smazat řadu</a></form>
+{{if .Episodes}}<div class="scroll-x"><table class="eps"><tr><th>#</th><th>Název</th><th>Délka</th><th>Odkaz</th><th>Obrázek</th><th>GIF</th><th></th></tr>
+{{range $ep := .Episodes}}<tr><td class="num"><form id="ep-{{.ID}}" method="post" action="/admin/episodes/{{.ID}}">{{template "csrf" $.CSRF}}</form>{{.Number}}</td>
+<td><input form="ep-{{.ID}}" type="text" name="name" value="{{.Name}}" aria-label="Název epizody"></td>
+<td class="len"><input form="ep-{{.ID}}" type="number" name="runtime_min" value="{{.Runtime}}" min="1" max="600" aria-label="Délka"></td>
+<td><input form="ep-{{.ID}}" type="url" name="url" value="{{.URL}}" aria-label="Odkaz"></td>
+<td><select form="ep-{{.ID}}" name="poster_file" aria-label="Obrázek epizody"><option value="">(obrázek seriálu)</option>{{range $.Posters}}<option value="{{.File}}"{{if eq .File $ep.Poster}} selected{{end}}>{{.File}}</option>{{end}}</select></td>
+<td><select form="ep-{{.ID}}" name="preview_file" aria-label="GIF epizody"><option value="">žádný</option>{{range $.Previews}}<option value="{{.File}}"{{if eq .File $ep.Preview}} selected{{end}}>{{.File}}</option>{{end}}</select></td>
+<td class="btns"><button form="ep-{{.ID}}" class="btn small" type="submit" name="action" value="save">Uložit</button>
+<button form="ep-{{.ID}}" class="btn small" type="submit" name="action" value="up"{{if .First}} disabled{{end}} aria-label="Posunout nahoru">↑</button>
+<button form="ep-{{.ID}}" class="btn small" type="submit" name="action" value="down"{{if .Last}} disabled{{end}} aria-label="Posunout dolů">↓</button>
+<a class="btn small danger" href="/admin/episodes/{{.ID}}/delete" aria-label="Smazat epizodu">✕</a></td></tr>{{end}}</table></div>{{else}}<p class="dim">Tato řada zatím nemá epizody.</p>{{end}}
+<h3>Hromadně vložit epizody</h3>
+<form method="post" action="/admin/seasons/{{.ID}}/episodes">{{template "csrf" $.CSRF}}
+<label class="field"><span class="label">Jeden řádek = jedna epizoda: <code>url</code> nebo <code>url ; název ; délka</code></span><textarea name="lines" placeholder="https://…; První díl; 11"></textarea></label>
+<div class="actions"><button class="btn" type="submit" name="step" value="preview">Náhled</button></div></form>
+</details>{{else}}<p class="dim">Seriál zatím nemá řady.</p>{{end}}
+<h3>Přidat řadu</h3>
+<form class="toolbar" method="post" action="/admin/titles/{{.ID}}/seasons">{{template "csrf" .CSRF}}
+<input type="number" name="number" min="1" max="9999" placeholder="Číslo (nepovinné)" aria-label="Číslo řady"><input type="text" name="name" placeholder="Název (nepovinný)" aria-label="Název řady">
+<button class="btn" type="submit">+ Přidat řadu</button></form>
+{{else if .IsSeries}}<p class="hint">Řady a epizody se přidávají po uložení seriálu.</p>{{end}}
+{{end}}

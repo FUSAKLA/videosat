@@ -1,0 +1,11 @@
+{{define "content"}}<h1>Tituly</h1>
+<form class="toolbar" method="get" action="/admin/titles">
+<input type="search" name="q" value="{{.Q}}" placeholder="Hledat název nebo popis…" aria-label="Hledat">
+<select name="type" aria-label="Typ"><option value="">Všechny typy</option>
+<option value="film"{{if eq .Type "film"}} selected{{end}}>Filmy</option><option value="series"{{if eq .Type "series"}} selected{{end}}>Seriály</option><option value="video"{{if eq .Type "video"}} selected{{end}}>Videa</option></select>
+<button class="btn" type="submit">Hledat</button><a class="btn primary" href="/admin/titles/new">+ Nový titul</a></form>
+<div class="list">
+{{range .Rows}}<a href="/admin/titles/{{.ID}}">{{if .Poster}}<img class="thumb" src="{{.Poster}}" alt="">{{else}}<div class="thumb"></div>{{end}}
+<div class="grow"><div class="name">{{.Name}}</div><div class="hint"><span class="pill">{{.Type}}</span>{{range .Tags}}<span class="pill">{{.}}</span>{{end}}</div></div><div class="dim">{{.Info}}</div></a>
+{{else}}<p class="dim">Nic nenalezeno.</p>{{end}}
+</div>{{end}}
