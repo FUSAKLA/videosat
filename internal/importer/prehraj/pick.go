@@ -19,15 +19,17 @@ var foldMap = strings.NewReplacer(
 func fold(s string) string { return foldMap.Replace(strings.ToLower(s)) }
 
 var (
-	reSxE      = regexp.MustCompile(`(?i)\bs(\d{1,2})\s*e(\d{1,3})\b`)
-	reNxM      = regexp.MustCompile(`\b(\d{1,2})x(\d{1,3})\b`)
-	reDil      = regexp.MustCompile(`(?i)\b(\d{1,3})\.\s*díl\b|\bdíl\s*(\d{1,3})\b`)
-	reLeadNum  = regexp.MustCompile(`^\s*\(?(\d{1,3})\)?\s*(?:[.\-–)]\s|\.\p{L})`)
-	reParenNum = regexp.MustCompile(`\((\d{1,3})\)`)
-	reNoise    = regexp.MustCompile(`(?i)\b(s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3}|\d{3,4}p|cs|cz|czech|dabing|dab|dvbt|dvb-t|hd|hdtv|avi|mpg|mp4|mkv|romin|webrip|dvdrip)\b|\(romin\)|_`)
-	reDub      = regexp.MustCompile(`(?i)\b(cs|cz|dabing|dab|cesky|česky)\b|cz[ _-]?dab|dvbt_cz`)
-	reQuality  = regexp.MustCompile(`(?i)\b(\d{3,4})p\b`)
-	reBad      = regexp.MustCompile(`(?i)\b(trailer|upoutávka|upoutavka|ukázka|ukazka|sample|making of|rozhovor|kompletní|kompletni|všechny díly|vsechny dily|řada)\b`)
+	reSxE       = regexp.MustCompile(`(?i)\bs(\d{1,2})\s*e(\d{1,3})\b`)
+	reNxM       = regexp.MustCompile(`\b(\d{1,2})x(\d{1,3})\b`)
+	reDil       = regexp.MustCompile(`(?i)\b(\d{1,3})\.\s*díl\b|\bdíl\s*(\d{1,3})\b`)
+	reLeadNum   = regexp.MustCompile(`^\s*\(?(\d{1,3})\)?\s*(?:[.\-–)]\s|\.\p{L})`)
+	reLeadStrip = regexp.MustCompile(`^\s*\(?\d{1,3}\)?\s*[.\-–)]\s*`)
+	reTrailYear = regexp.MustCompile(`\s+(?:19|20)\d{2}$`)
+	reParenNum  = regexp.MustCompile(`\((\d{1,3})\)`)
+	reNoise     = regexp.MustCompile(`(?i)\b(s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3}|\d{3,4}p|cs|cz|czech|dabing|dab|dvbt|dvb-t|hd|hdtv|avi|mpg|mp4|mkv|romin|webrip|dvdrip)\b|\(romin\)|_`)
+	reDub       = regexp.MustCompile(`(?i)\b(cs|cz|dabing|dab|cesky|česky)\b|cz[ _-]?dab|dvbt_cz`)
+	reQuality   = regexp.MustCompile(`(?i)\b(\d{3,4})p\b`)
+	reBad       = regexp.MustCompile(`(?i)\b(trailer|upoutávka|upoutavka|ukázka|ukazka|sample|making of|rozhovor|kompletní|kompletni|všechny díly|vsechny dily|řada)\b`)
 )
 
 // Episode is a recognized episode (season 0 = unknown).
@@ -103,7 +105,10 @@ func isPunct(w string) bool { return strings.Trim(w, "-–—.:,_") == "" }
 // episodeName removes from the recording name the series name (any of the phrases in phrases, only from the start),
 // episode numbers and technical markers; the rest is the episode name.
 func episodeName(phrases []string, title string, ep Episode) string {
-	s := reLeadNum.ReplaceAllString(title, " ")
+	s := reLeadStrip.ReplaceAllString(title, "")
+	if !strings.Contains(s, " ") && strings.Count(s, ".") >= 2 { // "Jak.Mach.A.Sebestova.1998": dots instead of spaces
+		s = strings.ReplaceAll(s, ".", " ")
+	}
 	for _, ph := range phrases { // "Čarodějné-pohádky-" (spaces replaced by hyphens) -> "Čarodějné pohádky "
 		if h := strings.ReplaceAll(ph, " ", "-"); h != ph {
 			s = regexp.MustCompile(`(?i)`+regexp.QuoteMeta(h)).ReplaceAllString(s, ph+" ")
@@ -138,6 +143,9 @@ func episodeName(phrases []string, title string, ep Episode) string {
 	s = reNoise.ReplaceAllString(s, " ")
 	s = strings.Join(strings.Fields(s), " ")
 	s = strings.Trim(s, " -–.()[]:,")
+	if t := reTrailYear.ReplaceAllString(s, ""); t != "" {
+		s = t
+	}
 	if s == "" || regexp.MustCompile(`^\d+$`).MatchString(s) {
 		return fmt.Sprintf("Díl %d", ep.Number)
 	}

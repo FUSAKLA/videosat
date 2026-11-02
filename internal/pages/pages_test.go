@@ -841,3 +841,35 @@ func TestAdminImporterImportsYAMLAndQueuesTitles(t *testing.T) {
 	again := a.post("/admin/importer/process", url.Values{"keys": {"film:totoro"}})
 	assert.JSONEq(t, `{"queued":0,"skipped":1}`, again.Body.String(), "a title that is queued is not queued twice")
 }
+
+func TestAdminImporterQuickFormAddsAndQueuesTitles(t *testing.T) {
+	a := newEnv(t).login()
+	w := a.post("/admin/importer/quick", url.Values{"names": {"Totoro\nPan Karton (seriál)"}})
+	require.Equal(t, 303, w.Code)
+	assert.Contains(t, w.Header().Get("Location"), "ok=")
+	var snap struct {
+		Entries []struct{ Key, Status string }
+	}
+	require.NoError(t, json.Unmarshal(a.getPage("/admin/importer/state.json").Body.Bytes(), &snap))
+	require.Len(t, snap.Entries, 2)
+	keys := map[string]bool{}
+	for _, e := range snap.Entries {
+		keys[e.Key] = true
+		assert.NotEqual(t, "idle", e.Status, e.Key+" is queued right away")
+	}
+	assert.True(t, keys["film:totoro"] && keys["series:pan-karton"], "\"(seriál)\" at the end makes a series, otherwise a film")
+	assert.Contains(t, a.post("/admin/importer/quick", url.Values{"names": {"  \n"}}).Header().Get("Location"), "err=")
+}
+
+func TestSeriesPageHidesTheSeriesNameInEpisodeNames(t *testing.T) {
+	e := newEnv(t)
+	e.seed(model.TitleInput{Type: "series", Name: "Pan Karton", Seasons: []model.SeasonInput{{Number: ptr(1), Episodes: []model.EpisodeInput{
+		{Name: ptr("Pan Karton - Zima"), URL: "https://example.org/1"}, {Name: ptr("pan karton: Jaro"), URL: "https://example.org/2"},
+		{Name: ptr("Pan Kartonový"), URL: "https://example.org/3"}, {Name: ptr("Pan Karton"), URL: "https://example.org/4"}}}}})
+	body := e.get("/title.html?id=1").Body.String()
+	assert.Contains(t, body, `<div class="name">Zima</div>`)
+	assert.Contains(t, body, `<div class="name">Jaro</div>`)
+	assert.Contains(t, body, `<div class="name">Pan Kartonový</div>`, "only a whole name is removed")
+	assert.Contains(t, body, `<div class="name">Díl 4</div>`, "nothing left of the name")
+	assert.Contains(t, body, `src="/js/marquee.js"`)
+}

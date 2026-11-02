@@ -3,6 +3,7 @@ package prehraj
 import (
 	"fmt"
 	"katalog/internal/importer/titles"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,7 +97,9 @@ func Series(c *Client, cf Want) (*Found, error) {
 	}
 	// look up the missing episodes one by one; with -eps auto it stops after three consecutive misses
 	const maxSeasons, maxEpisodes = 12, 300
-	for si := 0; si < maxSeasons; si++ {
+	// some series have named episodes without any number ("Series - Episode name - CZ dabing"): then there is nothing to look up
+	namedMode := !anyNumbered(pool) && len(namedEpisodes(pool, names, cf.Name)) >= 3
+	for si := 0; si < maxSeasons && !namedMode; si++ {
 		count := 0
 		if si < len(expected) {
 			count = expected[si]
@@ -140,6 +143,19 @@ func Series(c *Client, cf Want) (*Found, error) {
 			unparsed = append(unparsed, r)
 		}
 	}
+	custom := map[Episode]string{} // names of episodes recognized by name
+	if namedMode {
+		named := namedEpisodes(pool, names, cf.Name)
+		var ks []string
+		for k := range named {
+			ks = append(ks, k)
+		}
+		sort.Strings(ks)
+		for i, k := range ks {
+			ep := Episode{1, i + 1}
+			groups[ep], custom[ep] = named[k].Copies, named[k].Name
+		}
+	}
 	var keys []Episode
 	for k := range groups {
 		keys = append(keys, k)
@@ -153,6 +169,9 @@ func Series(c *Client, cf Want) (*Found, error) {
 
 	t := cf.build("series")
 	t.Meta = &outMeta{Confidence: "high"}
+	if namedMode {
+		t.Meta.Review = append(t.Meta.Review, "díly nemají čísla v názvech, pořadí je podle abecedy; zkontroluj, že nechybí nebo nepřebývá díl")
+	}
 	var chosen []Result
 	var report strings.Builder
 	fmt.Fprintf(&report, "# %s: recordings chosen from prehraj.to\n\nThe choice is a heuristic (dubbing, quality, size, duration equal to the other copies). Review it.\n\n", cf.Name)
@@ -167,6 +186,9 @@ func Series(c *Client, cf Want) (*Found, error) {
 			t.Seasons = append(t.Seasons, outSeason{})
 		}
 		name := episodeName(names, best.Title, k)
+		if cn, ok := custom[k]; ok {
+			name = cn
+		}
 		for _, r := range ranked { // the chosen recording may not carry the episode name; take it from the best copy that has it
 			if hasRealName(name, k) {
 				break
@@ -345,4 +367,47 @@ func usesSxE(pool map[string]Result) bool {
 		}
 	}
 	return false
+}
+
+var (
+	// compilations and the like are not episodes
+	reCompilation = regexp.MustCompile(`(?i)(?:^|[^\p{L}])(?:kompilace|mix|bundle|top|nejlepší|nejlepsi|celý|cely|film|minut|best of|sestřih|sestrih)(?:$|[^\p{L}])`)
+	// what follows the episode name in a recording name: ", animovaná pohádka pro děti, česky"
+	reTail       = regexp.MustCompile(`(?i)\s*[-–,(]\s*(?:cz|cs|česky|cesky|dabing|animovan\w*|kreslen\w*)\b.*$`)
+	reOnlyNumber = regexp.MustCompile(`^\d+$`)
+)
+
+type namedEpisode struct {
+	Name   string
+	Copies []Result
+}
+
+// anyNumbered tells whether any recording in the pool has a recognizable episode number.
+func anyNumbered(pool map[string]Result) bool {
+	for _, r := range pool {
+		if _, ok := parseEpisode(r.Title); ok && !reBad.MatchString(r.Title) {
+			return true
+		}
+	}
+	return false
+}
+
+// namedEpisodes groups the recordings of a series whose episodes have names instead of numbers by that name (copies of
+// one episode end up together). Compilations, whole films and recordings without a name of their own are left out.
+func namedEpisodes(pool map[string]Result, names []string, series string) map[string]namedEpisode {
+	out := map[string]namedEpisode{}
+	for _, r := range pool {
+		if _, ok := parseEpisode(r.Title); ok || reBad.MatchString(r.Title) || reCompilation.MatchString(r.Title) {
+			continue
+		}
+		name := strings.Trim(reTail.ReplaceAllString(episodeName(names, r.Title, Episode{}), ""), " -–.,")
+		if name == "" || name == "Díl 0" || strings.HasPrefix(fold(name), "animovan") || strings.HasPrefix(fold(name), "kreslen") || reOnlyNumber.MatchString(name) || fold(name) == fold(series) {
+			continue
+		}
+		e := out[fold(name)]
+		e.Name = name
+		e.Copies = append(e.Copies, r)
+		out[fold(name)] = e
+	}
+	return out
 }

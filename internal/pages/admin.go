@@ -167,6 +167,7 @@ func (p *Pages) mountAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/importer", p.guard(p.importerPage))
 	mux.HandleFunc("GET /admin/importer/state.json", p.guard(p.importerState))
 	mux.HandleFunc("POST /admin/importer/save", p.guard(p.importerSave))
+	mux.HandleFunc("POST /admin/importer/quick", p.guard(p.importerQuick))
 	mux.HandleFunc("GET /admin/importer/delete", p.guard(p.importerDeleteConfirm))
 	mux.HandleFunc("POST /admin/importer/delete", p.guard(p.importerDelete))
 	mux.HandleFunc("POST /admin/importer/process", p.guard(p.importerProcess))

@@ -7,17 +7,19 @@
   var LABEL = { idle: 'čeká na zařazení', queued: 've frontě', searching: 'hledá se', found: 'nalezeno', uploading: 'stahuje a nahrává',
     done: 'hotovo', duplicate: 'duplicita', not_found: 'nenalezeno', error: 'chyba', interrupted: 'přerušeno' };
   var PENDING = ['queued', 'searching', 'found', 'uploading'];
+  function isOK(e) { return e.coverage.in_catalog && !(e.coverage.missing || []).length && PENDING.indexOf(e.status) < 0; }
   var FILTERS = [
+    ['notok', 'Nehotové', function (e) { return !isOK(e); }],
     ['all', 'Vše', function () { return true; }],
     ['pending', 'Ve frontě / rozpracované', function (e) { return PENDING.indexOf(e.status) >= 0; }],
     ['incomplete', 'Chybí něco', function (e) { return e.coverage.in_catalog && (e.coverage.missing || []).length > 0; }],
     ['bad', 'Nenalezeno / chyba', function (e) { return e.status === 'not_found' || e.status === 'error'; }],
     ['notin', 'Není v katalogu', function (e) { return !e.coverage.in_catalog; }],
-    ['ok', 'Kompletní', function (e) { return e.coverage.in_catalog && !(e.coverage.missing || []).length; }]
+    ['ok', 'Kompletní', isOK]
   ];
   var $ = function (id) { return document.getElementById(id); };
   var sel = new Set();
-  var filter = 'all', data = null, lastKey = '';
+  var filter = 'notok', data = null, lastKey = '';
 
   function mark(ok, na) {
     var s = document.createElement('span');
@@ -81,7 +83,7 @@
       var c = d.counts || {}, n = function (x) { return c[x] || 0; };
       $('c-done').textContent = n('done') + n('duplicate');
       $('c-pend').textContent = d.pending;
-      $('c-inc').textContent = d.entries.filter(FILTERS[2][2]).length;
+      $('c-inc').textContent = d.entries.filter(FILTERS[3][2]).length;
       $('c-bad').textContent = n('not_found') + n('error');
       var b = d.budget;
       $('b-text').textContent = b.used + ' / ' + b.limit;

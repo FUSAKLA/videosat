@@ -194,6 +194,7 @@ func (p *Pages) catalogPage(w http.ResponseWriter, r *http.Request) {
 
 	d := catalogPageData{common: c, List: st.View == viewList}
 	d.addScript("/js/suggest.js")
+	d.addScript("/js/marquee.js")
 	d.Views = viewButtons(st.View, func(v string) string { return st.with(func(s *state) { s.View, s.Page = v, 1 }).href() })
 	d.GridClass = "cols-" + strconv.Itoa(GridCols) + " rows-" + strconv.Itoa(GridRows)
 	if d.List {
@@ -655,6 +656,7 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Views = viewButtons(view, func(v string) string { return href(curSeason, 1, dur, v) })
 
+	d.addScript("/js/marquee.js")
 	band, _ := model.ParseBand(dur)
 	var eps []episodeView
 	for si, se := range it.Seasons {
@@ -667,7 +669,9 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 			}
 			name := "Díl " + strconv.Itoa(e.Number)
 			if e.Name != nil {
-				name = *e.Name
+				if n := trimSeriesName(it.Name, *e.Name); n != "" {
+					name = n
+				}
 			}
 			ev := episodeView{No: e.Number, Name: name, URL: e.URL, Color: colorClass(name), Src: sourceOf(model.SourceOf(e.URL)),
 				Meta: joinParts(strconv.Itoa(se.Number)+". řada", "díl "+strconv.Itoa(e.Number), runtimeLabel(e.RuntimeMin))}
@@ -695,4 +699,19 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 	d.Episodes, d.NoEpisodes = eps[f:t], len(eps) == 0
 	d.Pager = newPager(page, pages, func(n int) string { return href(curSeason, n, dur, view) }).withOff(d.scroll())
 	p.render(w, http.StatusOK, "title_series.html", d)
+}
+
+// trimSeriesName removes the series name from the start of an episode name ("Pan Karton - Zima" -> "Zima"): on the
+// series page it only hides the real name. Empty result: the name is only the series name (or nothing is left of it).
+func trimSeriesName(series, episode string) string {
+	fs, fe := []rune(model.Fold(series)), []rune(model.Fold(episode))
+	orig := []rune(episode)
+	if len(fs) == 0 || len(fe) != len(orig) || len(fe) < len(fs) || string(fe[:len(fs)]) != string(fs) {
+		return episode
+	}
+	rest := orig[len(fs):]
+	if len(rest) > 0 && !strings.ContainsRune(" -–—:.,", rest[0]) {
+		return episode // the series name is only the start of a longer word
+	}
+	return strings.Trim(string(rest), " -–—:.,")
 }

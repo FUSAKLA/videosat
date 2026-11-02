@@ -12,7 +12,7 @@ Uživatelé: **dítě** vybírá v prohlížeči projektoru (kurzor šipkami dá
 
 - Jedna binárka (Go, bez CGO), jeden SQLite soubor, složka s médii, žádný build frontendu, žádné CDN.
 - **Server nikdy nedělá odchozí HTTP požadavky** na vlastní pěst. Výjimka je importér (`internal/importer`) a jen ten, viz DECISIONS.
-- Stránky se renderují na serveru (`html/template`). Klientský JS je jen hover náhled (`preview.js`), našeptávač (`suggest.js`) a diagnostika.
+- Stránky se renderují na serveru (`html/template`). Klientský JS je jen hover náhled (`preview.js`), posun dlouhých názvů při najetí (`marquee.js`), našeptávač (`suggest.js`) a diagnostika.
 - REST API je rozhraní pro agenta; stránky čtou stejný paměťový snímek jako API.
 - Texty v UI česky; kód, identifikátory a API anglicky. Chyby se hlásí česky, nic se nevyhazuje potichu.
 - Minimum závislostí: `modernc.org/sqlite`, `golang.org/x/image`, `golang.org/x/text`, `yaml.v3`, pro testy `testify`.

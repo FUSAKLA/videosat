@@ -124,6 +124,47 @@ func (p *Pages) importerSave(w http.ResponseWriter, r *http.Request, sid string)
 	redirectOK(w, r, "/admin/importer", "Uloženo")
 }
 
+// parseQuickList reads the simple add form: one title per line, "(seriál)" at the end marks a series, anything else is a film.
+func parseQuickList(text string) []importer.Wanted {
+	var out []importer.Wanted
+	for _, line := range strings.Split(text, "\n") {
+		line, kind := strings.TrimSpace(line), "film"
+		for _, m := range []struct{ suffix, kind string }{{"(seriál)", "series"}, {"(serial)", "series"}, {"(film)", "film"}} {
+			if strings.HasSuffix(strings.ToLower(line), m.suffix) {
+				line, kind = strings.TrimSpace(line[:len(line)-len(m.suffix)]), m.kind
+				break
+			}
+		}
+		if line != "" {
+			out = append(out, importer.Wanted{Want: prehraj.Want{Name: line, Kind: kind}})
+		}
+	}
+	return out
+}
+
+// importerQuick adds the titles of the simple form to the wanted list and queues them right away.
+func (p *Pages) importerQuick(w http.ResponseWriter, r *http.Request, sid string) {
+	if p.importerOff(w, r, sid) {
+		return
+	}
+	list := parseQuickList(r.PostFormValue("names"))
+	if len(list) == 0 {
+		redirectErr(w, r, "/admin/importer", "Napiš aspoň jeden název.")
+		return
+	}
+	var keys []string
+	for _, wnt := range list {
+		saved, err := p.Importer.Wanted().Save(r.Context(), "", wnt)
+		if err != nil {
+			redirectErr(w, r, "/admin/importer", err.Error())
+			return
+		}
+		keys = append(keys, saved.Key())
+	}
+	p.Importer.Reprocess(keys, false)
+	redirectOK(w, r, "/admin/importer", "Přidáno a zařazeno: "+strconv.Itoa(len(keys)))
+}
+
 func (p *Pages) importerDeleteConfirm(w http.ResponseWriter, r *http.Request, sid string) {
 	if p.importerOff(w, r, sid) {
 		return

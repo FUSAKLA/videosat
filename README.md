@@ -2,7 +2,7 @@
 
 Malá domácí aplikace: katalog filmů, seriálů a videí (název, metadata, obrázek, odkaz na originální web). Video vždy přehrává originální web (přehraj.to, DAFilms…) po kliknutí na odkaz.
 
-**Co je:** jedna binárka v Go + SQLite + složka s médii. Stránky (katalog pro projektor, administrace) se renderují na serveru, klientský JS je jen hover náhled a našeptávač. REST API pro agenta.
+**Co je:** jedna binárka v Go + SQLite + složka s médii. Stránky (katalog pro projektor, administrace) se renderují na serveru, klientský JS je jen hover náhled, našeptávač a posun dlouhých názvů. REST API pro agenta.
 **Co není:** přehrávač, proxy, stahování videí. Hledání a doplňování obsahu dělá importér a agent (viz [SKILLS.md](SKILLS.md)). Odchozí HTTP požadavky dělá jen importér titulů (viz Import titulů).
 
 Návrh je v [DESIGN.md](DESIGN.md), důvody rozhodnutí v [DECISIONS.md](DECISIONS.md), jak katalog plnit agentem v [SKILLS.md](SKILLS.md).

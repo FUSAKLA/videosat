@@ -33,6 +33,13 @@
 <pre class="log" id="log"></pre>
 </div>
 
+{{if not .Editing}}<h2>Přidat do seznamu</h2>
+<form method="post" action="/admin/importer/quick">{{template "csrf" .CSRF}}
+<label class="field"><span class="label">Co chceš v katalogu (jeden název na řádek; seriál označ na konci „(seriál)“, jinak se bere film)</span><textarea name="names" rows="4" placeholder="Pan Karton (seriál)&#10;Můj soused Totoro" required></textarea></label>
+<div class="actions"><button class="btn primary" type="submit">Přidat a zpracovat</button></div>
+</form>{{end}}
+
+<details{{if .Editing}} open{{end}}><summary><b>Rozšířené</b>: podrobné nastavení položky a YAML</summary>
 <h2>{{if .Editing}}Upravit položku{{else}}Přidat do seznamu{{end}}</h2>
 <form method="post" action="/admin/importer/save">{{template "csrf" .CSRF}}
 <input type="hidden" name="old_key" value="{{.Form.OldKey}}">
@@ -71,5 +78,5 @@
 <form method="post" action="/admin/importer/yaml">{{template "csrf" .CSRF}}
 <label class="field"><span class="label">Vložit seznam (přidá položky, stejný název se přepíše)</span><textarea name="yaml" rows="6" placeholder="- {name: Můj soused Totoro, kind: film, year: 1988, dub: true, min_min: 60}"></textarea></label>
 <div class="actions"><button class="btn" type="submit">Načíst</button><a class="btn" href="/admin/importer/export.yaml">Stáhnout seznam (YAML)</a></div>
-</form>{{end}}
+</form></details>{{end}}
 {{define "scripts"}}<script src="/js/importer.js"></script>{{end}}

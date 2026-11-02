@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
+	"sort"
 	"testing"
 	"time"
 )
@@ -44,6 +46,7 @@ func TestEpisodeName(t *testing.T) {
 		{"Chuggington Veselé vláčky", "Chuggington - Veselé vláčky - S1E2 Wilson A Slon CS", "Wilson a Slon"},
 		{"Čarodějné pohádky", "Čarodějné-pohádky-(06) Medvídek", "Medvídek"},
 		{"Bubáci a hastrmani", "Bubáci a Hastrmani S01E19 1080p", "Díl 19"},
+		{"Mach a Šebestová", "04.Jak.Mach.A.Sebestova.Prozili.Destive.Dopoledne.1998", "Jak Mach a Sebestova Prozili Destive Dopoledne"},
 		{"Čarodějné pohádky", "(carodejne_pohadky)_drak_(animovany)-07 DVBT_CZ-(romin)", ""},
 	}
 	for _, tt := range tests {
@@ -267,5 +270,39 @@ func TestClientKeepsItsLimitWhenTheBanComesFromElsewhere(t *testing.T) {
 	}
 	if c.Limit != defaultLimit {
 		t.Errorf("limit = %d, want %d", c.Limit, defaultLimit)
+	}
+}
+
+func TestNamedEpisodesOfASeriesWithoutNumbers(t *testing.T) {
+	titles := []string{
+		"Statečná autíčka - Pták Pohromák - CZ dabing, animovaná pohádka pro děti, česky",
+		"Statečná autíčka - Pták Pohromák",
+		"Statečná autíčka - Filmaři - CZ dabing, animovaná pohádka pro děti, česky",
+		"Statečná autíčka - Letadla a vrtulníky",
+		"Statečná autíčka - mix příběhů - 5 hodin, animované pohádky pro děti, CZ dabing, česky",
+		"Statečná autíčka (54 minut) celý CZ film, česky dabing, kreslená pohádka pro děti, animovaná",
+		"Statečná autíčka - Nejlepší ze sezony - CZ dabing, animovaná pohádka pro děti, česky",
+		"Statečná autíčka - To nejlepší - CZ dabing, animovaná pohádka pro děti, česky",
+		"Statečná autíčka - CZ dabing, animovaná pohádka pro děti, česky",
+		"Statečná autíčka",
+	}
+	pool := map[string]Result{}
+	for i, title := range titles {
+		pool[fmt.Sprint(i)] = Result{Title: title}
+	}
+	if anyNumbered(pool) {
+		t.Error("no recording has a number")
+	}
+	got := namedEpisodes(pool, []string{"Statečná autíčka"}, "Statečná autíčka")
+	var names []string
+	for _, e := range got {
+		names = append(names, e.Name)
+	}
+	sort.Strings(names)
+	if want := []string{"Filmaři", "Letadla a vrtulníky", "Pták Pohromák"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("names = %q; chci %q", names, want)
+	}
+	if n := len(got["ptak pohromak"].Copies); n != 2 {
+		t.Errorf("copies of one episode should be together, got %d", n)
 	}
 }
