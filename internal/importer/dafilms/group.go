@@ -1,6 +1,7 @@
 package dafilms
 
 import (
+	"fmt"
 	"katalog/internal/importer/titles"
 	"regexp"
 	"sort"
@@ -227,7 +228,7 @@ func buildTitle(b *bucket) Title {
 		t := Title{
 			Type: "film", Name: clip(f.Name, 200), Description: clip(f.Description, 2000),
 			Year: ptr(f.Year), AgeMin: agePtr(f.AgeMin), AudioLang: f.AudioLang, URL: f.URL,
-			RuntimeMin: ptr(f.RuntimeMin), Tags: genreTags(f),
+			RuntimeMin: ptr(f.RuntimeMin), Tags: genreTags(f), Director: clip(strings.Join(f.Directors, ", "), 200),
 			Meta: &Meta{Confidence: "single", FilmIDs: []int{f.ID}, PosterID: f.ID, Review: f.Review},
 		}
 		return t
@@ -254,6 +255,7 @@ func buildTitle(b *bucket) Title {
 	season := Season{Number: 1}
 	year, age := 0, 0
 	langs := map[string]int{}
+	missing := map[string]int{}
 	for i, m := range ms {
 		f := m.f
 		ep := Episode{Name: clip(m.epName, 200), URL: f.URL, RuntimeMin: ptr(f.RuntimeMin)}
@@ -264,7 +266,9 @@ func buildTitle(b *bucket) Title {
 		}
 		season.Episodes = append(season.Episodes, ep)
 		t.Meta.FilmIDs = append(t.Meta.FilmIDs, f.ID)
-		t.Meta.Review = append(t.Meta.Review, prefixed(f.ID, f.Review)...)
+		for _, field := range f.Review {
+			missing[field]++
+		}
 		if f.Year != 0 && (year == 0 || f.Year < year) {
 			year = f.Year
 		}
@@ -277,11 +281,15 @@ func buildTitle(b *bucket) Title {
 		if t.Description == "" && f.Description != "" {
 			t.Description = clip(f.Description, 2000)
 		}
+		if t.Director == "" && len(f.Directors) > 0 {
+			t.Director = clip(strings.Join(f.Directors, ", "), 200)
+		}
 		if t.Meta.PosterID == 0 && f.ImageURL != "" {
 			t.Meta.PosterID = f.ID
 		}
 	}
 	t.Seasons = []Season{season}
+	t.Meta.Review = append(t.Meta.Review, missingNotes(missing)...)
 	for _, m := range ms {
 		t.Tags = append(t.Tags, genreTags(m.f)...)
 	}
@@ -302,11 +310,13 @@ func buildTitle(b *bucket) Title {
 
 func agePtr(n int) *int { return ptr(n) }
 
-func prefixed(id int, fields []string) []string {
+// missingNotes turns the per-episode "field not found" marks into one note per field ("24× audio_lang not found").
+func missingNotes(counts map[string]int) []string {
 	var out []string
-	for _, f := range fields {
-		out = append(out, strconv.Itoa(id)+":"+f)
+	for field, n := range counts {
+		out = append(out, fmt.Sprintf("%d× %s not found", n, field))
 	}
+	sort.Strings(out)
 	return out
 }
 

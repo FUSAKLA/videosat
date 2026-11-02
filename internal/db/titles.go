@@ -129,6 +129,18 @@ func setTags(ctx context.Context, tx *sql.Tx, titleID int64, tags []string) erro
 	return nil
 }
 
+func setCollections(ctx context.Context, tx *sql.Tx, titleID int64, names []string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM title_collections WHERE title_id = ?`, titleID); err != nil {
+		return err
+	}
+	for _, n := range names {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO title_collections(title_id, name) VALUES (?, ?)`, titleID, n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func dupError(ex *Existing) error { return &DuplicateError{Existing: *ex} }
 
 func titleArgs(in *model.TitleInput) []any {
@@ -140,7 +152,7 @@ func titleArgs(in *model.TitleInput) []any {
 	}
 	return []any{in.Type, in.Name, nstr(in.OriginalName), nstr(in.Description), nint(in.Year), nint(in.AgeMin),
 		nstr(in.AudioLang), in.IsDubbed, strings.Join(in.SubtitleLangs, ","), nstr(in.URL), source,
-		nint(in.RuntimeMin), nint(in.CsfdPercent), nstr(in.CsfdURL), nstr(in.PosterFile), nstr(in.PreviewFile)}
+		nint(in.RuntimeMin), nint(in.CsfdPercent), nstr(in.CsfdURL), nstr(in.PosterFile), nstr(in.PreviewFile), nstr(in.Director), in.Pinned}
 }
 
 // CreateTitle creates a title (for a series with nested seasons and episodes) atomically.
@@ -169,7 +181,7 @@ func (s *Store) CreateTitle(ctx context.Context, in model.TitleInput) (int64, er
 		args := append(titleArgs(&in), ts, ts)
 		res, err := tx.ExecContext(ctx, `INSERT INTO titles(type, name, original_name, description, year, age_min,
 			audio_lang, is_dubbed, subtitle_langs, url, source, runtime_min, csfd_percent, csfd_url, poster_file,
-			preview_file, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
+			preview_file, director, pinned, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
 		if err != nil {
 			return err
 		}
@@ -177,6 +189,9 @@ func (s *Store) CreateTitle(ctx context.Context, in model.TitleInput) (int64, er
 			return err
 		}
 		if err := setTags(ctx, tx, id, in.Tags); err != nil {
+			return err
+		}
+		if err := setCollections(ctx, tx, id, in.Collections); err != nil {
 			return err
 		}
 		for _, si := range in.Seasons {
@@ -223,10 +238,13 @@ func (s *Store) UpdateTitle(ctx context.Context, id int64, in model.TitleInput) 
 		args := append(titleArgs(&in), now(), id)
 		if _, err := tx.ExecContext(ctx, `UPDATE titles SET type=?, name=?, original_name=?, description=?, year=?,
 			age_min=?, audio_lang=?, is_dubbed=?, subtitle_langs=?, url=?, source=?, runtime_min=?, csfd_percent=?,
-			csfd_url=?, poster_file=?, preview_file=?, updated_at=? WHERE id=?`, args...); err != nil {
+			csfd_url=?, poster_file=?, preview_file=?, director=?, pinned=?, updated_at=? WHERE id=?`, args...); err != nil {
 			return err
 		}
-		return setTags(ctx, tx, id, in.Tags)
+		if err := setTags(ctx, tx, id, in.Tags); err != nil {
+			return err
+		}
+		return setCollections(ctx, tx, id, in.Collections)
 	})
 }
 
@@ -267,7 +285,7 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, type, name, original_name, description, year, age_min, audio_lang,
 		is_dubbed, subtitle_langs, url, source, runtime_min, csfd_percent, csfd_url, poster_file, preview_file,
-		created_at, updated_at FROM titles`+where+` ORDER BY id`, args...)
+		director, pinned, last_episode_id, created_at, updated_at FROM titles`+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -276,19 +294,24 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 	byID := map[int64]int{}
 	for rows.Next() {
 		var t model.Title
-		var orig, desc, lang, subs, u, csfdURL, poster, preview sql.NullString
-		var year, age, runtime, csfd sql.NullInt64
+		var orig, desc, lang, subs, u, csfdURL, poster, preview, director sql.NullString
+		var year, age, runtime, csfd, lastEp sql.NullInt64
 		var created, updated string
 		if err := rows.Scan(&t.ID, &t.Type, &t.Name, &orig, &desc, &year, &age, &lang, &t.IsDubbed, &subs, &u,
-			&t.Source, &runtime, &csfd, &csfdURL, &poster, &preview, &created, &updated); err != nil {
+			&t.Source, &runtime, &csfd, &csfdURL, &poster, &preview, &director, &t.Pinned, &lastEp, &created, &updated); err != nil {
 			return nil, err
 		}
 		t.OriginalName, t.Description, t.AudioLang, t.URL = fromStr(orig), fromStr(desc), fromStr(lang), fromStr(u)
 		t.CsfdURL, t.PosterFile, t.PreviewFile = fromStr(csfdURL), fromStr(poster), fromStr(preview)
+		t.Director = fromStr(director)
 		t.Year, t.AgeMin, t.RuntimeMin, t.CsfdPercent = fromInt(year), fromInt(age), fromInt(runtime), fromInt(csfd)
 		t.SubtitleLangs = splitLangs(subs)
+		if lastEp.Valid {
+			t.LastEpisodeID = &lastEp.Int64
+		}
 		t.CreatedAt, t.UpdatedAt = parseTime(created), parseTime(updated)
 		t.Tags = []string{}
+		t.Collections = []string{}
 		t.Seasons = []model.Season{}
 		byID[t.ID] = len(titles)
 		titles = append(titles, t)
@@ -322,6 +345,26 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 		return nil, err
 	}
 	trows.Close()
+
+	crows, err := s.db.QueryContext(ctx, `SELECT title_id, name FROM title_collections x WHERE 1=1`+filter+` ORDER BY name COLLATE NOCASE`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer crows.Close()
+	for crows.Next() {
+		var tid int64
+		var name string
+		if err := crows.Scan(&tid, &name); err != nil {
+			return nil, err
+		}
+		if i, ok := byID[tid]; ok {
+			titles[i].Collections = append(titles[i].Collections, name)
+		}
+	}
+	if err := crows.Err(); err != nil {
+		return nil, err
+	}
+	crows.Close()
 
 	filter = ""
 	if onlyID != 0 {
@@ -378,4 +421,29 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 		}
 	}
 	return titles, erows.Err()
+}
+
+// MarkPlayed remembers the episode as the one its series was played at last. An unknown episode is ErrNotFound.
+func (s *Store) MarkPlayed(ctx context.Context, episodeID int64) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE titles SET last_episode_id = ? WHERE id =
+		(SELECT s.title_id FROM episodes e JOIN seasons s ON s.id = e.season_id WHERE e.id = ?)`, episodeID, episodeID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetPinned pins or unpins a title (the rest of the title stays as it is).
+func (s *Store) SetPinned(ctx context.Context, id int64, pinned bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE titles SET pinned = ? WHERE id = ?`, pinned, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

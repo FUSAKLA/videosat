@@ -211,6 +211,19 @@ func TestPatchMergeSemantics(t *testing.T) {
 	assert.Equal(t, 400, w.Code, "the type does not change")
 }
 
+func TestCollectionsAreStoredTrimmedAndCleared(t *testing.T) {
+	e := newEnv(t)
+	id := int(e.createFilm("Film", "https://example.org/a")["id"].(float64))
+	w := e.do("PATCH", "/api/v1/titles/"+itoa(id), map[string]any{"collections": []string{"  Hajao Mijazaki ", "Ghibli", "Ghibli"}})
+	require.Equal(t, 200, w.Code, w.Body.String())
+	assert.Equal(t, []any{"Ghibli", "Hajao Mijazaki"}, decodeBody(t, w)["collections"], "trimmed, without duplicates, sorted")
+	assert.Equal(t, []any{"Ghibli", "Hajao Mijazaki"}, decodeBody(t, e.do("GET", "/api/v1/titles/"+itoa(id), nil))["collections"])
+	w = e.do("PATCH", "/api/v1/titles/"+itoa(id), map[string]any{"collections": []string{}})
+	assert.Equal(t, []any{}, decodeBody(t, w)["collections"], "an empty list clears it")
+	w = e.do("PATCH", "/api/v1/titles/"+itoa(id), map[string]any{"collections": []string{strings.Repeat("x", 101)}})
+	assert.Equal(t, 400, w.Code)
+}
+
 func itoa(i int) string { return strconv.Itoa(i) }
 
 func (e *env) newSeries() (titleID, seasonID int) {
@@ -626,4 +639,13 @@ func TestSearchHistoryEndpoint(t *testing.T) {
 	items := decodeBody(t, e.doAs("", "GET", "/api/v1/search-history", nil))["items"].([]any)
 	assert.Equal(t, []any{"PAVOUK", "ovečka shaun"}, items, "newest first, no duplicates, whitespace collapsed")
 	assert.Equal(t, 400, e.doAs("", "GET", "/api/v1/search-history?limit=0", nil).Code)
+}
+
+func TestDirectorIsStoredAndValidated(t *testing.T) {
+	e := newEnv(t)
+	id := int(e.createFilm("Film", "https://example.org/a")["id"].(float64))
+	w := e.do("PATCH", "/api/v1/titles/"+itoa(id), map[string]any{"director": " Hayao Miyazaki "})
+	require.Equal(t, 200, w.Code, w.Body.String())
+	assert.Equal(t, "Hayao Miyazaki", decodeBody(t, w)["director"])
+	assert.Equal(t, 400, e.do("PATCH", "/api/v1/titles/"+itoa(id), map[string]any{"director": strings.Repeat("x", 201)}).Code)
 }

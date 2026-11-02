@@ -99,20 +99,26 @@ func (s *Server) randomEpisode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var urls []string
+	var eps []model.Episode
 	for _, se := range it.Seasons {
 		for _, e := range se.Episodes {
 			if dur == "" || model.BandOf(e.RuntimeMin)&band != 0 {
-				urls = append(urls, e.URL)
+				eps = append(eps, e)
 			}
 		}
 	}
-	if len(urls) == 0 {
+	if len(eps) == 0 {
 		s.fail(w, r, db.ErrNotFound)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, urls[rand.IntN(len(urls))], http.StatusFound)
+	ep := eps[rand.IntN(len(eps))]
+	if err := s.store.MarkPlayed(r.Context(), ep.ID); err != nil {
+		s.log.Warn("mark played", "episode", ep.ID, "error", err) // playing matters more than the mark
+	} else if err := s.Reload(r.Context()); err != nil {
+		s.log.Warn("reload after play", "error", err)
+	}
+	http.Redirect(w, r, ep.URL, http.StatusFound)
 }
 
 // suggest is the autocomplete: titles and episodes by the beginning or a part of the name.

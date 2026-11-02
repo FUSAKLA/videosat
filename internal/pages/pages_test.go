@@ -25,6 +25,7 @@ import (
 
 	"katalog/internal/api"
 	"katalog/internal/auth"
+	"katalog/internal/catalog"
 	"katalog/internal/config"
 	"katalog/internal/db"
 	"katalog/internal/importer"
@@ -223,18 +224,19 @@ func TestSeriesDetailSeasonsEpisodesAndDurationFilter(t *testing.T) {
 	body := e.get("/title.html?id=" + id).Body.String()
 	assert.Contains(t, body, "1. řada")
 	assert.Contains(t, body, "2. řada")
-	assert.Contains(t, body, `href="https://example.org/e1"`)
+	assert.Contains(t, body, `href="/play?e=1"`, "an episode goes through /play, which remembers it")
 	assert.Contains(t, body, "Díl 3", "an episode without a name gets the default")
 	assert.Contains(t, body, "Všechny řady", "all seasons are the default")
 	assert.Contains(t, body, "2. řada · díl 1", "the episode caption carries the season")
 
 	short := e.get("/title.html?id=" + id + "&dur=short").Body.String()
-	assert.Contains(t, short, "example.org/e1")
-	assert.NotContains(t, short, "example.org/e2")
-	assert.NotContains(t, short, "example.org/e3", "episodes without a runtime are not shown under the filter")
+	assert.Contains(t, short, `/play?e=1"`)
+	assert.NotContains(t, short, `/play?e=2"`)
+	assert.NotContains(t, short, `/play?e=3"`, "episodes without a runtime are not shown under the filter")
 
 	s2 := e.get("/title.html?id=" + id + "&season=2").Body.String()
-	assert.Contains(t, s2, "s2e1")
+	assert.Contains(t, s2, `/play?e=4"`)
+	assert.NotContains(t, s2, `/play?e=1"`)
 }
 
 func TestSeriesEpisodesPaginateByTileGrid(t *testing.T) {
@@ -248,8 +250,8 @@ func TestSeriesEpisodesPaginateByTileGrid(t *testing.T) {
 	id := itoa(e.srv.Catalog().Snapshot().List(catalogQuery())[0].ID)
 	assert.Contains(t, e.get("/title.html?id="+id).Body.String(), "Strana 1 / 2")
 	p2 := e.get("/title.html?id=" + id + "&page=2").Body.String()
-	assert.Contains(t, p2, fmt.Sprintf("p%02d", per+1))
-	assert.NotContains(t, p2, "p00")
+	assert.Contains(t, p2, fmt.Sprintf(`/play?e=%d"`, per+1))
+	assert.NotContains(t, p2, `/play?e=1"`)
 }
 
 func TestEpisodesAreTilesWithPreviewAndSeriesPosterFallback(t *testing.T) {
@@ -279,7 +281,7 @@ func TestEpisodesAreTilesWithPreviewAndSeriesPosterFallback(t *testing.T) {
 
 	list := e.get("/title.html?id=" + id + "&view=list").Body.String()
 	assert.Contains(t, list, `<main class="list rows-`)
-	assert.Contains(t, list, `href="https://example.org/own"`)
+	assert.Contains(t, list, `href="/play?e=1"`)
 	assert.Contains(t, list, `view=list`, "the switch keeps the view")
 }
 
@@ -345,7 +347,7 @@ func (a *admin) getPage(path string) *httptest.ResponseRecorder { return a.get(p
 
 func TestAdminRequiresLogin(t *testing.T) {
 	e := newEnv(t)
-	for _, p := range []string{"/admin/titles", "/admin/tags", "/admin/media", "/admin/settings", "/admin/importer", "/admin/importer/state.json"} {
+	for _, p := range []string{"/admin/titles", "/admin/settings", "/admin/importer", "/admin/importer/state.json"} {
 		w := e.get(p)
 		assert.Equal(t, 303, w.Code, p)
 		assert.Equal(t, "/admin/login", w.Header().Get("Location"))
@@ -452,24 +454,22 @@ func TestAdminDeleteTitleNeedsConfirmation(t *testing.T) {
 	assert.Empty(t, a.srv.Catalog().Snapshot().List(catalogQuery()))
 }
 
-func TestAdminTagsRenameMergeAndDelete(t *testing.T) {
+func TestAdminTagsAreAddedToSeveralTitlesAndRemovedByTheirBadge(t *testing.T) {
 	e := newEnv(t)
 	e.seed(film("A", "https://example.org/a", 10, "jedna"), film("B", "https://example.org/b", 10, "dva"))
 	a := e.login()
+	require.Equal(t, 303, a.post("/admin/tags/add", url.Values{"title": {"1", "2"}, "tag": {" Nový Štítek "}}).Code)
+	assert.Len(t, a.srv.Catalog().Snapshot().List(catalogQueryTag("nový štítek")), 2, "a new tag, normalized, on both titles")
+	require.Equal(t, 303, a.post("/admin/tags/add", url.Values{"title": {"1"}, "tag": {"dva"}}).Code)
+	assert.Len(t, a.srv.Catalog().Snapshot().List(catalogQueryTag("dva")), 2, "an existing tag")
+
+	require.Equal(t, 303, a.post("/admin/tags/remove", url.Values{"remove": {"1|jedna"}}).Code)
+	assert.Empty(t, a.srv.Catalog().Snapshot().List(catalogQueryTag("jedna")))
 	tags, err := e.store.ListTags(context.Background())
 	require.NoError(t, err)
-	var jedna int64
 	for _, tg := range tags {
-		if tg.Name == "jedna" {
-			jedna = tg.ID
-		}
+		assert.NotEqual(t, "jedna", tg.Name, "a tag nobody has is gone")
 	}
-	conf := a.post("/admin/tags/"+itoa(jedna), url.Values{"name": {"Dva"}})
-	assert.Equal(t, 200, conf.Code)
-	assert.Contains(t, conf.Body.String(), "už existuje. Sloučit?")
-	merged := a.post("/admin/tags/"+itoa(jedna), url.Values{"name": {"dva"}, "confirm": {"1"}})
-	assert.Equal(t, 303, merged.Code)
-	assert.Len(t, a.srv.Catalog().Snapshot().List(catalogQueryTag("dva")), 2)
 }
 
 func jpegBytes(t *testing.T, w, h int) []byte {
@@ -548,11 +548,11 @@ func TestSeasonChipsAllSeasonsAndFilter(t *testing.T) {
 	e.seed(series("Seriál", ep("https://example.org/e1", 11)))
 	id := itoa(e.srv.Catalog().Snapshot().List(catalogQuery())[0].ID)
 	all := e.get("/title.html?id=" + id).Body.String()
-	assert.Contains(t, all, "example.org/e1")
-	assert.Contains(t, all, "s2e1", "the default view has the episodes of all seasons")
+	assert.Contains(t, all, `/play?e=1"`)
+	assert.Contains(t, all, `/play?e=2"`, "the default view has the episodes of all seasons")
 	one := e.get("/title.html?id=" + id + "&season=1").Body.String()
-	assert.Contains(t, one, "example.org/e1")
-	assert.NotContains(t, one, "s2e1", "a filter on one season")
+	assert.Contains(t, one, `/play?e=1"`)
+	assert.NotContains(t, one, `/play?e=2"`, "a filter on one season")
 }
 
 func TestSeriesPageShowsCsfdLinkAndBackButton(t *testing.T) {
@@ -586,13 +586,15 @@ func TestCatalogShowsCountAndTagChips(t *testing.T) {
 func TestManyTagsOfferPickerForTheRest(t *testing.T) {
 	e := newEnv(t)
 	var tags []string
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 40; i++ {
 		tags = append(tags, fmt.Sprintf("štítek%02d", i))
 	}
-	e.seed(film("A", "https://example.org/a", 10, tags...))
+	for i := 0; i < len(tags); i += 10 {
+		e.seed(film(fmt.Sprintf("F%d", i), fmt.Sprintf("https://example.org/f%d", i), 10, tags[i:i+10]...))
+	}
 	body := e.get("/").Body.String()
 	assert.Contains(t, body, "Další ▸")
-	assert.NotContains(t, body, ">štítek11<", "tags over the chip limit appear only in the picker")
+	assert.NotContains(t, body, ">štítek39<", "tags over the chip limit appear only in the picker")
 }
 
 func TestSearchBarOnTitlePages(t *testing.T) {
@@ -655,7 +657,7 @@ func TestEpisodesOnlyInSearchAndAfterTitles(t *testing.T) {
 
 	res := e.get("/?q=pripoj").Body.String()
 	assert.Contains(t, res, "3 položky", "dva tituly a jedna epizoda")
-	iFilm, iSeries, iEp := strings.Index(res, "Přípojka"), strings.Index(res, "Přípoj a spol"), strings.Index(res, "https://example.org/ep-pripoj")
+	iFilm, iSeries, iEp := strings.Index(res, "Přípojka"), strings.Index(res, "Přípoj a spol"), strings.Index(res, "/play?e=1")
 	require.True(t, iFilm > 0 && iSeries > 0 && iEp > 0, res)
 	assert.Less(t, iSeries, iEp, "the series is before its episode")
 	assert.Less(t, iFilm, iEp, "titles are before episodes")
@@ -766,7 +768,7 @@ func TestAdminImporterPageSavesEditsAndRemovesWantedTitles(t *testing.T) {
 	a := newEnv(t).login()
 	page := a.getPage("/admin/importer")
 	require.Equal(t, 200, page.Code)
-	assert.Contains(t, page.Body.String(), "Import titulů")
+	assert.Contains(t, page.Body.String(), "<h1>Fronta</h1>")
 	assert.Contains(t, page.Body.String(), `src="/js/importer.js"`, "no inline scripts (CSP)")
 
 	save := a.post("/admin/importer/save", url.Values{"name": {"Můj soused Totoro"}, "kind": {"film"}, "aka": {"Totoro, Tonari"},
@@ -790,7 +792,7 @@ func TestAdminImporterPageSavesEditsAndRemovesWantedTitles(t *testing.T) {
 	assert.Equal(t, "idle", snap.Entries[0].Status, "a saved title is not worked on until it is queued")
 	assert.Equal(t, []string{"Totoro", "Tonari"}, snap.Entries[0].Aka)
 
-	edit := a.getPage("/admin/importer?edit=film:muj-soused-totoro")
+	edit := a.getPage("/admin/importer/add?edit=film:muj-soused-totoro")
 	assert.Contains(t, edit.Body.String(), `value="1988"`)
 	assert.Contains(t, edit.Body.String(), "Upravit položku")
 
@@ -872,4 +874,198 @@ func TestSeriesPageHidesTheSeriesNameInEpisodeNames(t *testing.T) {
 	assert.Contains(t, body, `<div class="name">Pan Kartonový</div>`, "only a whole name is removed")
 	assert.Contains(t, body, `<div class="name">Díl 4</div>`, "nothing left of the name")
 	assert.Contains(t, body, `src="/js/marquee.js"`)
+}
+
+func TestCollectionIsOneTileAndOpensItsTitles(t *testing.T) {
+	e := newEnv(t)
+	a, b := film("Totoro", "https://example.org/a", 86), film("Kiki", "https://example.org/b", 103)
+	a.Collections, b.Collections = []string{"Hajao Mijazaki"}, []string{" Hajao Mijazaki "}
+	e.seed(a, b, film("Jiný film", "https://example.org/c", 90))
+
+	home := e.get("/").Body.String()
+	assert.Contains(t, home, `<div class="name">Hajao Mijazaki</div>`, "the collection is a tile")
+	assert.Contains(t, home, "2 položky")
+	assert.NotContains(t, home, ">Totoro<", "its titles are not tiles of their own")
+	assert.NotContains(t, home, ">Kiki<")
+	assert.Contains(t, home, ">Jiný film<")
+	assert.Contains(t, home, "2 položky</span>", "the count in the bar: a collection counts as one tile")
+
+	inside := e.get("/?collection=Hajao+Mijazaki").Body.String()
+	assert.Contains(t, inside, ">Totoro<")
+	assert.Contains(t, inside, ">Kiki<")
+	assert.NotContains(t, inside, ">Jiný film<")
+	assert.Contains(t, inside, `<h1 class="coll-title">Hajao Mijazaki</h1>`)
+	assert.Contains(t, inside, `class="btn back" href="/"`)
+
+	found := e.get("/?q=mijazaki").Body.String()
+	assert.Contains(t, found, ">Totoro<", "searching the name of a collection finds its titles one by one")
+	assert.NotContains(t, found, ">Jiný film<")
+}
+
+func TestAdminTitleOffersTheImagesOfTheTitleFirst(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	for _, f := range []struct{ file, kind string }{
+		{"aaaaaaaaaaaaaaaa.jpg", "poster"}, {"bbbbbbbbbbbbbbbb.jpg", "poster"}, {"cccccccccccccccc.jpg", "poster"}, {"dddddddddddddddd.gif", "preview"},
+	} {
+		require.NoError(t, e.store.AddMedia(ctx, model.MediaFile{File: f.file, Kind: f.kind, Bytes: 1, Width: 1, Height: 1}))
+	}
+	s := series("Můj seriál", model.EpisodeInput{URL: "https://example.org/e1", PosterFile: ptr("aaaaaaaaaaaaaaaa.jpg"), PreviewFile: ptr("dddddddddddddddd.gif")})
+	s.PosterFile = ptr("bbbbbbbbbbbbbbbb.jpg")
+	e.seed(s)
+
+	page := e.login().getPage("/admin/titles/1").Body.String()
+	head, more, found := strings.Cut(page, "Další obrázky z knihovny")
+	require.True(t, found, "the rest of the library is collapsed")
+	assert.Contains(t, head, "aaaaaaaaaaaaaaaa.jpg", "the image of an episode")
+	assert.Contains(t, head, `value="bbbbbbbbbbbbbbbb.jpg" checked`, "the chosen image of the series")
+	assert.NotContains(t, head, "cccccccccccccccc.jpg", "an image of nobody is not offered up front")
+	assert.Contains(t, more, "cccccccccccccccc.jpg")
+}
+
+func TestAdminRescanButtonsStartTheCheck(t *testing.T) {
+	a := newEnv(t).login()
+	assert.Contains(t, a.getPage("/admin/titles").Body.String(), "Zkontrolovat odkazy")
+	w := a.post("/admin/importer/rescan", url.Values{"do": {"images"}})
+	require.Equal(t, 303, w.Code)
+	assert.Contains(t, w.Header().Get("Location"), "ok=")
+	e := newEnv(t)
+	e.seed(film("Film", "https://example.org/f", 80))
+	b := e.login()
+	assert.Contains(t, b.getPage("/admin/titles/1").Body.String(), "Zkontrolovat odkazy")
+	w = b.post("/admin/importer/rescan", url.Values{"title": {"1"}})
+	require.Equal(t, 303, w.Code)
+	assert.Equal(t, "/admin/titles/1", strings.SplitN(w.Header().Get("Location"), "?", 2)[0], "back to the title")
+}
+
+func TestPlayRemembersEpisodeAndRedirects(t *testing.T) {
+	e := newEnv(t)
+	e.seed(series("Seriál", ep("https://example.org/e1", 11), ep("https://example.org/e2", 12)))
+	id := itoa(e.srv.Catalog().Snapshot().List(catalogQuery())[0].ID)
+	assert.NotContains(t, e.get("/title.html?id="+id).Body.String(), "Naposledy")
+
+	w := e.get("/play?e=2")
+	assert.Equal(t, http.StatusFound, w.Code)
+	assert.Equal(t, "https://example.org/e2", w.Header().Get("Location"))
+	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+
+	body := e.get("/title.html?id=" + id).Body.String()
+	assert.Equal(t, 1, strings.Count(body, "Naposledy"), "exactly the episode played last is marked")
+	assert.Contains(t, body, `<div class="cell last">`)
+	assert.Equal(t, http.StatusNotFound, e.get("/play?e=999").Code)
+	assert.Equal(t, http.StatusNotFound, e.get("/play").Code)
+}
+
+func TestSeriesOpensOnPageWithLastPlayedEpisode(t *testing.T) {
+	e := newEnv(t)
+	per := pages.EpisodeCols * pages.EpisodeRows
+	var eps []model.EpisodeInput
+	for i := 0; i < per+2; i++ {
+		eps = append(eps, model.EpisodeInput{URL: fmt.Sprintf("https://example.org/p%02d", i), RuntimeMin: ptr(10)})
+	}
+	e.seed(series("Dlouhý seriál", eps...))
+	id := itoa(e.srv.Catalog().Snapshot().List(catalogQuery())[0].ID)
+	require.Equal(t, http.StatusFound, e.get(fmt.Sprintf("/play?e=%d", per+1)).Code)
+
+	assert.Contains(t, e.get("/title.html?id="+id).Body.String(), "Strana 2 / 2", "no page requested: the page with the last episode")
+	assert.Contains(t, e.get("/title.html?id="+id+"&page=1").Body.String(), "Strana 1 / 2", "an explicit page is respected")
+}
+
+func TestPinnedTitlesAreFirstInCatalog(t *testing.T) {
+	e := newEnv(t)
+	pinned := film("Zebra", "https://example.org/z", 80)
+	pinned.Pinned = true
+	e.seed(film("Alfa", "https://example.org/a", 80), pinned)
+
+	body := e.get("/").Body.String()
+	iZ, iA := strings.Index(body, "Zebra"), strings.Index(body, "Alfa")
+	require.True(t, iZ > 0 && iA > 0)
+	assert.Less(t, iZ, iA, "pinned first although it sorts later by name")
+	assert.Equal(t, 1, strings.Count(body, `class="pin"`))
+}
+
+func TestPinFromSeriesDetail(t *testing.T) {
+	e := newEnv(t)
+	e.seed(series("Seriál", ep("https://example.org/e1", 11)))
+	id := itoa(e.srv.Catalog().Snapshot().List(catalogQuery())[0].ID)
+	detail := "/title.html?id=" + id
+	assert.Contains(t, e.get(detail).Body.String(), "Připnout</button>")
+
+	post := func(form url.Values) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/pin", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		return w
+	}
+	w := post(url.Values{"id": {id}, "pinned": {"1"}, "back": {detail + "&season=2"}})
+	assert.Equal(t, http.StatusSeeOther, w.Code)
+	assert.Equal(t, detail+"&season=2", w.Header().Get("Location"))
+	assert.Contains(t, e.get(detail).Body.String(), "Připnuto</button>")
+
+	w = post(url.Values{"id": {id}, "pinned": {"0"}, "back": {"https://evil.example/"}})
+	assert.Equal(t, detail, w.Header().Get("Location"), "it never redirects outside the detail")
+	assert.Contains(t, e.get(detail).Body.String(), "Připnout</button>")
+	assert.Equal(t, http.StatusNotFound, post(url.Values{"id": {"999"}, "pinned": {"1"}}).Code)
+}
+
+func TestAdminCollectionsAreBadgesAddedAndRemovedInTheList(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("A", "https://example.org/a", 80), film("B", "https://example.org/b", 80))
+	a := e.login()
+	add := a.post("/admin/collections/add", url.Values{"title": {"1", "2"}, "collection": {"Mijazaki"}, "back": {"?q=x"}})
+	require.Equal(t, 303, add.Code)
+	assert.Contains(t, add.Header().Get("Location"), "/admin/titles?q=x")
+	list := a.getPage("/admin/titles").Body.String()
+	assert.Equal(t, 2, strings.Count(list, `<span class="pill coll">Mijazaki`), "a badge on each title")
+	assert.Contains(t, a.get("/").Body.String(), "Mijazaki", "the catalog shows the collection")
+
+	a.post("/admin/collections/add", url.Values{"title": {"1"}, "collection": {"Ghibli"}})
+	assert.Equal(t, 1, strings.Count(a.getPage("/admin/titles").Body.String(), `<span class="pill coll">Ghibli`), "a title can be in several collections")
+
+	require.Equal(t, 303, a.post("/admin/collections/remove", url.Values{"remove": {"1|Mijazaki"}}).Code)
+	assert.Equal(t, 1, strings.Count(a.getPage("/admin/titles").Body.String(), `<span class="pill coll">Mijazaki`), "only the one title was taken out")
+}
+
+func TestAdminRenameTagAndCollectionForAllTitles(t *testing.T) {
+	e := newEnv(t)
+	a, b := film("A", "https://example.org/a", 10, "jedna", "dva"), film("B", "https://example.org/b", 10, "jedna")
+	a.Collections, b.Collections = []string{"Moje"}, []string{"Moje", "Jiná"}
+	e.seed(a, b)
+	adm := e.login()
+	assert.Contains(t, adm.getPage("/admin/rename?kind=tag&name=jedna").Body.String(), "(2 titulů)")
+	assert.Contains(t, adm.getPage("/admin/titles").Body.String(), "/admin/rename?kind=collection&amp;name=Moje")
+
+	require.Equal(t, 303, adm.post("/admin/rename", url.Values{"kind": {"tag"}, "from": {"jedna"}, "name": {"dva"}}).Code)
+	assert.Len(t, adm.srv.Catalog().Snapshot().List(catalogQueryTag("dva")), 2, "renamed into an existing tag: merged")
+	assert.Empty(t, adm.srv.Catalog().Snapshot().List(catalogQueryTag("jedna")))
+
+	require.Equal(t, 303, adm.post("/admin/rename", url.Values{"kind": {"collection"}, "from": {"Moje"}, "name": {"Jiná"}}).Code)
+	assert.Len(t, adm.srv.Catalog().Snapshot().List(catalog.Query{Collection: "Jiná"}), 2, "merged, a title in both is counted once")
+	assert.Empty(t, adm.srv.Catalog().Snapshot().List(catalog.Query{Collection: "Moje"}))
+}
+
+func TestAdminBulkActionAsksForTheNameOfTheTagOrCollection(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("A", "https://example.org/a", 10, "jedna"))
+	a := e.login()
+	page := a.post("/admin/bulk", url.Values{"do": {"tag"}, "title": {"1"}, "back": {"?q=x"}})
+	require.Equal(t, 200, page.Code)
+	body := page.Body.String()
+	assert.Contains(t, body, `action="/admin/tags/add"`)
+	assert.Contains(t, body, `<input type="hidden" name="title" value="1">`)
+	assert.Contains(t, body, `<option value="jedna">`, "the existing tags are offered")
+	assert.Contains(t, a.post("/admin/bulk", url.Values{"do": {"collection"}, "title": {"1"}}).Body.String(), `action="/admin/collections/add"`)
+	none := a.post("/admin/bulk", url.Values{"do": {"tag"}})
+	assert.Equal(t, 303, none.Code, "nothing ticked")
+	assert.Contains(t, a.getPage("/admin/titles").Body.String(), "Akce ▾")
+}
+
+func TestAdminTitleSearchFindsTags(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("Auta", "https://example.org/a", 80, "pixar"), film("Jiný", "https://example.org/b", 80, "klasika"))
+	a := e.login()
+	body := a.getPage("/admin/titles?q=pixar").Body.String()
+	assert.Contains(t, body, ">Auta<")
+	assert.NotContains(t, body, ">Jiný<")
 }

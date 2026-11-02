@@ -50,6 +50,10 @@ type Title struct {
 	CsfdURL       *string
 	PosterFile    *string
 	PreviewFile   *string
+	Director      *string  // directors separated by commas; the first one makes the automatic collection
+	Collections   []string // names of the groups the title belongs to (each is one tile in the catalog)
+	Pinned        bool     // shown first in the catalog
+	LastEpisodeID *int64   // the episode of a series played last (set by playing, not by editing)
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 	Tags          []string
@@ -82,6 +86,9 @@ type TitleInput struct {
 	CsfdURL       *string       `json:"csfd_url"`
 	PosterFile    *string       `json:"poster_file"`
 	PreviewFile   *string       `json:"preview_file"`
+	Director      *string       `json:"director"`
+	Collections   []string      `json:"collections"`
+	Pinned        bool          `json:"pinned"`
 	Tags          []string      `json:"tags"`
 	Seasons       []SeasonInput `json:"seasons,omitempty"`
 }
@@ -108,7 +115,7 @@ func (t *Title) Input() TitleInput {
 		Year: cp(t.Year), AgeMin: cp(t.AgeMin), AudioLang: cp(t.AudioLang), IsDubbed: t.IsDubbed,
 		SubtitleLangs: append([]string(nil), t.SubtitleLangs...), URL: cp(t.URL),
 		RuntimeMin: cp(t.RuntimeMin), CsfdPercent: cp(t.CsfdPercent), CsfdURL: cp(t.CsfdURL),
-		PosterFile: cp(t.PosterFile), PreviewFile: cp(t.PreviewFile), Tags: append([]string(nil), t.Tags...),
+		PosterFile: cp(t.PosterFile), PreviewFile: cp(t.PreviewFile), Director: cp(t.Director), Collections: append([]string(nil), t.Collections...), Pinned: t.Pinned, Tags: append([]string(nil), t.Tags...),
 	}
 }
 

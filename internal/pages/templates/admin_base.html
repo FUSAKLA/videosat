@@ -8,8 +8,9 @@
 <title>{{.Title}} – Katalog</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/css/admin.css">
+{{if .Background}}<link rel="stylesheet" href="/bg.css">{{end}}
 </head>
-<body>
+<body{{if .Background}} class="has-bg"{{end}}>
 {{if .Nav}}<nav class="nav"><a class="to-catalog" href="/">Katalog</a>{{range .Nav}}<a href="{{.Href}}"{{if eq .Key $.Active}} class="active"{{end}}>{{.Label}}</a>{{end}}
 <form method="post" action="/admin/logout">{{template "csrf" .CSRF}}<button type="submit">Odhlásit</button></form></nav>{{end}}
 <main>
@@ -17,6 +18,7 @@
 {{if .Error}}<div class="flash bad">{{.Error}}</div>{{end}}
 {{template "content" .}}
 </main>
+<script src="/js/toc.js"></script>
 {{block "scripts" .}}{{end}}
 </body>
 </html>

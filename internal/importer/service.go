@@ -9,8 +9,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"path/filepath"
+	"sync/atomic"
 	"time"
+
+	"katalog/internal/importer/tmdb"
 )
 
 // Options configures a Service.
@@ -24,15 +28,22 @@ type Options struct {
 	DAFilmsDelay time.Duration // pause between DAFilms requests (default 1.5 s)
 	Refresh      time.Duration // how often the content of the catalog is read again (default 30 s)
 	AutoStart    bool          // work through the unfinished wanted titles when the service starts
+	TMDBKey      string        // looks up the directors on TMDB (empty: switched off)
 }
 
 // Service is the importer as the administration sees it.
 type Service struct {
-	p         *Pipeline
-	wanted    *WantedList
-	log       *Log
-	started   time.Time
-	autoStart bool
+	p          *Pipeline
+	wanted     *WantedList
+	log        *Log
+	started    time.Time
+	autoStart  bool
+	lookingUp  atomic.Bool // the directors are being looked up
+	dir        string
+	rescan     *rescanState
+	rescanning atomic.Bool
+	// linkCheck judges one link (replaced in tests)
+	linkCheck func(ctx context.Context, h *http.Client, link string) (bool, string)
 }
 
 // New prepares the service; nothing runs until Start.
@@ -62,16 +73,42 @@ func New(o Options) (*Service, error) {
 	}
 	log := NewLog(300, o.Logger)
 	cfg := Config{Dir: o.Dir, Workers: o.Workers, PrehrajDelay: o.PrehrajDelay, DAFilmsDelay: o.DAFilmsDelay, Refresh: o.Refresh}
-	return &Service{p: NewPipeline(cfg, o.Sink, state, log), wanted: wanted, log: log, started: time.Now(), autoStart: o.AutoStart}, nil
+	p := NewPipeline(cfg, o.Sink, state, log)
+	if o.TMDBKey != "" {
+		p.tmdb = tmdb.New(o.TMDBKey)
+	}
+	s := &Service{p: p, wanted: wanted, log: log, started: time.Now(), autoStart: o.AutoStart, dir: o.Dir, rescan: loadRescan(filepath.Join(o.Dir, "rescan.json"))}
+	s.linkCheck = s.checkLink
+	return s, nil
 }
 
 // Start runs the stages until ctx ends.
 func (s *Service) Start(ctx context.Context) {
 	s.p.Start(ctx)
-	if s.autoStart {
-		n := s.EnqueueUnfinished()
-		s.log.Printf("start: %d wanted titles queued", n)
+	// what was in the queue (or being worked on) when the server stopped goes back to it; with autoStart also what was never tried
+	if n := s.resume(s.autoStart); n > 0 {
+		s.log.Infof("start: %d wanted titles queued", n)
 	}
+}
+
+// resume queues what a stopped run left behind: the titles that were in the queue or being worked on (interrupted); with
+// untried also the ones that were never tried. What was not found, failed or was paused by hand keeps its state until
+// someone asks to try it again.
+func (s *Service) resume(untried bool) int {
+	n := 0
+	for _, w := range s.wanted.All() {
+		e, tried := s.p.state.Get(w.Key())
+		switch {
+		case tried && e.Status == statusInterrupted:
+		case untried && (!tried || e.Status == statusIdle):
+		default:
+			continue
+		}
+		if s.p.Enqueue(w) {
+			n++
+		}
+	}
+	return n
 }
 
 // EnqueueUnfinished queues every wanted title that is not finished; it returns how many were queued.
@@ -95,8 +132,20 @@ func (s *Service) Reprocess(keys []string, fresh bool) (queued, skipped int) {
 			skipped++
 		}
 	}
-	s.log.Printf("reprocess: %d queued, %d skipped (fresh search: %v)", queued, skipped, fresh)
+	s.log.Infof("reprocess: %d queued, %d skipped (fresh search: %v)", queued, skipped, fresh)
 	return queued, skipped
+}
+
+// Pause takes the given titles off the queue (the ones that wait for their turn) and returns how many it paused.
+func (s *Service) Pause(keys []string) int {
+	n := 0
+	for _, k := range keys {
+		if s.p.Pause(k) {
+			n++
+		}
+	}
+	s.log.Infof("pause: %d of %d taken off the queue", n, len(keys))
+	return n
 }
 
 // Process queues the given titles (all unfinished ones when keys is empty) and returns how many were queued.
@@ -147,7 +196,8 @@ type Snapshot struct {
 	Pending int            `json:"pending"` // queued + being worked on
 	Budget  BudgetView     `json:"budget"`
 	Catalog CatalogStatus  `json:"catalog"`
-	Log     []string       `json:"log"`
+	Log     []LogLine      `json:"log"`
+	Rescan  RescanStatus   `json:"rescan"`
 }
 
 type BudgetView struct {
@@ -164,7 +214,7 @@ type CatalogStatus struct {
 
 // Snapshot returns the current progress.
 func (s *Service) Snapshot() Snapshot {
-	snap := Snapshot{Started: s.started, Counts: map[string]int{}, Log: s.log.Lines(), Entries: s.List()}
+	snap := Snapshot{Started: s.started, Counts: map[string]int{}, Log: s.log.Lines(), Entries: s.List(), Rescan: s.RescanStatus()}
 	for _, v := range snap.Entries {
 		snap.Counts[v.Status]++
 		if v.InFlight() {

@@ -23,6 +23,7 @@ type Item struct {
 	sortKey      []byte
 	tagSet       map[string]struct{}
 	bands        uint8
+	colls        []collRef // the collections the title is shown in: its own, otherwise the director's
 	eps          []epEntry
 }
 
@@ -36,6 +37,17 @@ type epEntry struct {
 type Snapshot struct {
 	items []*Item
 	byID  map[int64]*Item
+	byEp  map[int64]epRef
+	auto  map[string]int // collections made from directors
+}
+
+// collRef is a collection of a title: the name and the folded name (for comparing).
+type collRef struct{ name, key string }
+
+// epRef locates an episode in the snapshot.
+type epRef struct {
+	item *Item
+	ep   model.Episode
 }
 
 // Settings are the catalog settings held together with the snapshot (reads never wait for SQL).
@@ -67,10 +79,13 @@ func (c *Catalog) Replace(s *Snapshot) { c.cur.Store(s) }
 func Build(titles []model.Title) *Snapshot {
 	col := collate.New(language.Czech)
 	var buf collate.Buffer
-	s := &Snapshot{byID: make(map[int64]*Item, len(titles))}
+	s := &Snapshot{byID: make(map[int64]*Item, len(titles)), byEp: map[int64]epRef{}}
 	for _, t := range titles {
 		it := &Item{Title: t, tagSet: make(map[string]struct{}, len(t.Tags)), bands: t.Bands()}
-		it.search = model.Fold(t.Name + " " + deref(t.OriginalName) + " " + deref(t.Description))
+		it.search = model.Fold(t.Name + " " + deref(t.OriginalName) + " " + deref(t.Description) + " " + strings.Join(t.Collections, " ") + " " + deref(t.Director) + " " + strings.Join(t.Tags, " "))
+		for _, c := range t.Collections {
+			it.colls = append(it.colls, collRef{c, model.Fold(c)})
+		}
 		it.sortKey = append([]byte(nil), col.KeyFromString(&buf, t.Name)...)
 		for _, tag := range t.Tags {
 			it.tagSet[tag] = struct{}{}
@@ -81,6 +96,7 @@ func Build(titles []model.Title) *Snapshot {
 				if e.Name != nil {
 					name = *e.Name
 				}
+				s.byEp[e.ID] = epRef{it, e}
 				it.eps = append(it.eps, epEntry{folded: model.Fold(name), name: name, ep: e})
 			}
 		}
@@ -92,7 +108,73 @@ func Build(titles []model.Title) *Snapshot {
 		s.items = append(s.items, it)
 		s.byID[t.ID] = it
 	}
+	s.assignDirectorCollections()
 	return s
+}
+
+// MinDirectorTitles is how many titles a director needs (without a collection of their own) to get a collection.
+const MinDirectorTitles = 3
+
+// FirstDirector returns the first of the comma separated directors.
+func FirstDirector(directors *string) string {
+	first, _, _ := strings.Cut(deref(directors), ",")
+	return strings.TrimSpace(first)
+}
+
+// assignDirectorCollections makes a collection of the titles of a director who has at least MinDirectorTitles of them
+// that are not in a collection of their own.
+func (s *Snapshot) assignDirectorCollections() {
+	byDirector := map[string][]*Item{}
+	for _, it := range s.items {
+		if len(it.colls) > 0 {
+			continue
+		}
+		if d := FirstDirector(it.Director); d != "" {
+			key := model.Fold(d)
+			byDirector[key] = append(byDirector[key], it)
+		}
+	}
+	s.auto = map[string]int{}
+	for _, items := range byDirector {
+		if len(items) >= MinDirectorTitles {
+			name := FirstDirector(items[0].Director) // one spelling for the whole collection
+			s.auto[name] = len(items)
+			for _, it := range items {
+				it.colls = []collRef{{name, model.Fold(name)}}
+			}
+		}
+	}
+}
+
+// AutoCollections returns the collections made automatically from directors (name and number of titles), sorted by name.
+func (s *Snapshot) AutoCollections() []Facet {
+	out := make([]Facet, 0, len(s.auto))
+	for n, c := range s.auto {
+		out = append(out, Facet{Value: n, Count: c})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Value < out[j].Value })
+	return out
+}
+
+// CollectionNames are the collections the title is shown in.
+func (it *Item) CollectionNames() []string {
+	out := make([]string, len(it.colls))
+	for i, c := range it.colls {
+		out[i] = c.name
+	}
+	return out
+}
+
+// CollectionNamed returns the spelling of the title's collection that matches name (compared without diacritics and
+// letter case), empty if there is none.
+func (it *Item) CollectionNamed(name string) string {
+	key := model.Fold(name)
+	for _, c := range it.colls {
+		if c.key == key {
+			return c.name
+		}
+	}
+	return ""
 }
 
 func deref(p *string) string {
@@ -103,7 +185,17 @@ func deref(p *string) string {
 }
 
 func (s *Snapshot) Get(id int64) *Item { return s.byID[id] }
-func (s *Snapshot) Len() int           { return len(s.items) }
+
+// Episode returns an episode and its series (nil: unknown id).
+func (s *Snapshot) Episode(id int64) (*Item, *model.Episode) {
+	r, ok := s.byEp[id]
+	if !ok {
+		return nil, nil
+	}
+	return r.item, &r.ep
+}
+
+func (s *Snapshot) Len() int { return len(s.items) }
 
 type Query struct {
 	Type string
@@ -112,6 +204,10 @@ type Query struct {
 	Dur  string
 	Q    string
 	Sort string
+	// Collection limits the list to one collection (compared without diacritics and letter case).
+	Collection string
+	// PinnedFirst puts the pinned titles before the others (each group in the Sort order).
+	PinnedFirst bool
 }
 
 type dimension int
@@ -125,6 +221,9 @@ const (
 )
 
 func (q *Query) match(it *Item, skip dimension, folded string, band uint8) bool {
+	if q.Collection != "" && it.CollectionNamed(q.Collection) == "" {
+		return false
+	}
 	if skip != dimType && q.Type != "" && it.Type != q.Type {
 		return false
 	}
@@ -163,11 +262,11 @@ func (s *Snapshot) List(q Query) []*Item {
 			out = append(out, it)
 		}
 	}
-	sortItems(out, q.Sort)
+	sortItems(out, q.Sort, q.PinnedFirst)
 	return out
 }
 
-func sortItems(items []*Item, mode string) {
+func sortItems(items []*Item, mode string, pinnedFirst bool) {
 	byName := func(a, b *Item) bool {
 		if c := bytes.Compare(a.sortKey, b.sortKey); c != 0 {
 			return c < 0
@@ -189,6 +288,9 @@ func sortItems(items []*Item, mode string) {
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		a, b := items[i], items[j]
+		if pinnedFirst && a.Pinned != b.Pinned {
+			return a.Pinned
+		}
 		switch mode {
 		case "-created":
 			if !a.CreatedAt.Equal(b.CreatedAt) {
@@ -319,8 +421,8 @@ func (s *Snapshot) Suggest(q string, limit int) []Suggestion {
 			rest = append(rest, it)
 		}
 	}
-	sortItems(prefix, "name")
-	sortItems(rest, "name")
+	sortItems(prefix, "name", false)
+	sortItems(rest, "name", false)
 	titles := append(prefix, rest...)
 	maxTitles := min(len(titles), max(limit-2, (limit+1)/2))
 	out := make([]Suggestion, 0, limit)
@@ -385,5 +487,23 @@ func (s *Snapshot) EpisodeHits(q Query) []EpisodeHit {
 			out = append(out, EpisodeHit{Item: it, Episode: e.ep, Name: e.name})
 		}
 	}
+	return out
+}
+
+// Collections returns the names of the collections in use (sorted, one spelling per name).
+func (s *Snapshot) Collections() []string {
+	seen := map[string]string{}
+	for _, it := range s.items {
+		for _, c := range it.colls {
+			if _, ok := seen[c.key]; !ok {
+				seen[c.key] = c.name
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for _, c := range seen {
+		out = append(out, c)
+	}
+	sort.Strings(out)
 	return out
 }

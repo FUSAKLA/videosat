@@ -16,8 +16,8 @@ import (
 type NavItem struct{ Label, Href, Key string }
 
 var adminNav = []NavItem{
-	{"Tituly", "/admin/titles", "titles"}, {"Štítky", "/admin/tags", "tags"}, {"Pozadí", "/admin/media", "media"},
-	{"Import", "/admin/importer", "importer"}, {"Nastavení", "/admin/settings", "settings"},
+	{"Tituly", "/admin/titles", "titles"},
+	{"Fronta", "/admin/importer", "importer"}, {"Přidat", "/admin/importer/add", "importer-add"}, {"Nastavení", "/admin/settings", "settings"},
 }
 
 // adminBase is the common base of the administration pages.
@@ -28,10 +28,13 @@ type adminBase struct {
 	CSRF   string
 	Flash  string
 	Error  string
+	// Background: the catalog has a background image, which the administration shows under a strong veil
+	Background bool
 }
 
 func (p *Pages) base(r *http.Request, sid, title, active string) adminBase {
-	b := adminBase{Title: title, Active: active, Nav: adminNav, CSRF: p.Auth.CSRFToken(sid), Flash: r.URL.Query().Get("ok"), Error: r.URL.Query().Get("err")}
+	b := adminBase{Title: title, Active: active, Nav: adminNav, CSRF: p.Auth.CSRFToken(sid), Flash: r.URL.Query().Get("ok"), Error: r.URL.Query().Get("err"),
+		Background: p.Catalog.Settings().Background != nil}
 	return b
 }
 
@@ -153,10 +156,13 @@ func (p *Pages) mountAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/episodes/{id}/delete", p.guard(p.episodeDeleteConfirm))
 	mux.HandleFunc("POST /admin/episodes/{id}/delete", p.guard(p.episodeDelete))
 
-	mux.HandleFunc("GET /admin/tags", p.guard(p.tagsList))
-	mux.HandleFunc("POST /admin/tags/{id}", p.guard(p.tagRename))
-	mux.HandleFunc("GET /admin/tags/{id}/delete", p.guard(p.tagDeleteConfirm))
-	mux.HandleFunc("POST /admin/tags/{id}/delete", p.guard(p.tagDelete))
+	mux.HandleFunc("POST /admin/collections/add", p.guard(p.collectionAdd))
+	mux.HandleFunc("POST /admin/collections/remove", p.guard(p.collectionRemove))
+	mux.HandleFunc("GET /admin/rename", p.guard(p.renamePage))
+	mux.HandleFunc("POST /admin/rename", p.guard(p.renameDo))
+	mux.HandleFunc("POST /admin/bulk", p.guard(p.bulkPage))
+	mux.HandleFunc("POST /admin/tags/add", p.guard(p.tagAdd))
+	mux.HandleFunc("POST /admin/tags/remove", p.guard(p.tagRemove))
 
 	mux.HandleFunc("GET /admin/media", p.guard(p.mediaList))
 	mux.HandleFunc("POST /admin/media", p.guard(p.mediaUpload))
@@ -165,11 +171,14 @@ func (p *Pages) mountAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/background", p.guard(p.backgroundSet))
 
 	mux.HandleFunc("GET /admin/importer", p.guard(p.importerPage))
+	mux.HandleFunc("GET /admin/importer/add", p.guard(p.importerAddPage))
 	mux.HandleFunc("GET /admin/importer/state.json", p.guard(p.importerState))
 	mux.HandleFunc("POST /admin/importer/save", p.guard(p.importerSave))
 	mux.HandleFunc("POST /admin/importer/quick", p.guard(p.importerQuick))
+	mux.HandleFunc("POST /admin/importer/rescan", p.guard(p.importerRescan))
 	mux.HandleFunc("GET /admin/importer/delete", p.guard(p.importerDeleteConfirm))
 	mux.HandleFunc("POST /admin/importer/delete", p.guard(p.importerDelete))
+	mux.HandleFunc("POST /admin/importer/pause", p.guard(p.importerPause))
 	mux.HandleFunc("POST /admin/importer/process", p.guard(p.importerProcess))
 	mux.HandleFunc("POST /admin/importer/yaml", p.guard(p.importerImportYAML))
 	mux.HandleFunc("GET /admin/importer/export.yaml", p.guard(p.importerExportYAML))

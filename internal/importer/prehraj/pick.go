@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 var foldMap = strings.NewReplacer(
@@ -66,7 +67,8 @@ func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
 // matchesName checks that all words of the searched name are in the recording name.
 func matchesName(name, title string) bool {
 	t := fold(title)
-	for _, w := range strings.Fields(fold(name)) {
+	// punctuation is not part of a word: "Mimoni: Padouch" must match "Mimoni - Padouch přichází"
+	for _, w := range strings.FieldsFunc(fold(name), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 		if !strings.Contains(t, w) {
 			return false
 		}
@@ -198,4 +200,59 @@ func rank(rs []Result, wantDub bool) []Result {
 	out := append([]Result(nil), rs...)
 	sort.SliceStable(out, func(i, j int) bool { return score(out[i], med, wantDub) > score(out[j], med, wantDub) })
 	return out
+}
+
+var reYearIn = regexp.MustCompile(`\b(?:19|20)\d{2}\b`)
+
+// words splits a folded name into words (letters and digits only).
+func words(s string) []string {
+	return strings.FieldsFunc(fold(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+}
+
+// matchesNameApprox is matchesName where a word of 5+ letters may differ by one letter (8+ letters: two) from a word of the recording.
+// Short words and numbers must be the same, so "Auta 2" does not match "Auta 3".
+func matchesNameApprox(name, title string) bool {
+	tw := words(title)
+	for _, w := range words(name) {
+		ok := false
+		for _, x := range tw {
+			if x == w || (len([]rune(w)) >= 5 && editDistance(w, x) <= maxEdits(w)) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func maxEdits(w string) int {
+	if len([]rune(w)) >= 8 {
+		return 2
+	}
+	return 1
+}
+
+// editDistance is the Levenshtein distance of two words.
+func editDistance(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	prev := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		cur := make([]int, len(rb)+1)
+		cur[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(rb)]
 }

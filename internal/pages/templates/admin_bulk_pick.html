@@ -1,0 +1,7 @@
+{{define "content"}}<h1>{{if eq .Do "tag"}}Přidat štítek{{else}}Přidat do kolekce{{end}}</h1>
+<form method="post" action="{{if eq .Do "tag"}}/admin/tags/add{{else}}/admin/collections/add{{end}}">{{template "csrf" .CSRF}}<input type="hidden" name="back" value="{{.Back}}">
+{{range .IDs}}<input type="hidden" name="title" value="{{.}}">{{end}}
+{{if eq .Do "tag"}}<label class="field"><span class="label">Štítek (nový nebo existující) pro {{len .IDs}} vybraných titulů</span><input type="text" name="tag" list="names" maxlength="40" required autofocus></label>
+{{else}}<label class="field"><span class="label">Kolekce (nová nebo existující) pro {{len .IDs}} vybraných titulů</span><input type="text" name="collection" list="names" maxlength="100" required autofocus></label>{{end}}
+<datalist id="names">{{range .Names}}<option value="{{.}}">{{end}}</datalist>
+<div class="actions"><button class="btn primary" type="submit">Přidat</button><a class="btn" href="/admin/titles{{.Back}}">Zrušit</a></div></form>{{end}}

@@ -1,8 +1,11 @@
 {{define "err"}}{{if .}}<div class="error">{{.}}</div>{{end}}{{end}}
+{{define "choiceItems"}}{{$n := .Name}}{{range .Items}}<label class="choice"><input type="radio" name="{{$n}}" value="{{.File}}"{{if .Selected}} checked{{end}}><span class="frame"><img src="{{.URL}}" alt="" loading="lazy"></span></label>{{end}}{{end}}
 {{define "choices"}}<div class="choices">
 <label class="choice"><input type="radio" name="{{.Name}}" value=""{{if not .Current}} checked{{end}}><span>žádný</span></label>
-{{range .Items}}<label class="choice"><input type="radio" name="{{$.Name}}" value="{{.File}}"{{if .Selected}} checked{{end}}><span class="frame"><img src="{{.URL}}" alt="" loading="lazy"></span></label>{{end}}</div>{{end}}
-{{define "content"}}<h1>{{if .ID}}Titul: {{.Form.Name}}{{else}}Nový titul{{end}}</h1>
+{{template "choiceItems" .}}</div>
+{{if .More}}<details><summary>Další obrázky z knihovny ({{len .More}})</summary><div class="choices">{{template "choiceItems" (dict "Name" .Name "Items" .More)}}</div></details>{{end}}{{end}}
+{{define "content"}}<h1>{{if .ID}}Titul: {{.Form.Name}}{{else if .CanRescan}}Přidat do seznamu{{else}}Nový titul{{end}}</h1>
+{{if and (not .ID) .CanRescan}}<div class="tabs" role="tablist"><a href="/admin/importer/add" role="tab">Rychle</a><a href="/admin/importer/add?tab=advanced" role="tab">Podrobně</a><a href="/admin/titles/new" role="tab" class="on" aria-selected="true">Ručně</a></div>{{end}}
 {{if not .ID}}<div class="seg">{{range .Types}}<a class="segbtn{{if .On}} on{{end}}" href="{{.Href}}">{{.Label}}</a>{{end}}</div>{{end}}
 {{if .General}}<div class="error">{{.General}}</div>{{end}}
 <form method="post" enctype="multipart/form-data" action="{{if .ID}}/admin/titles/{{.ID}}{{else}}/admin/titles{{end}}">
@@ -21,21 +24,30 @@
 </div>
 <datalist id="langs"><option value="cs"><option value="sk"><option value="en"><option value="de"></datalist>
 <label class="check"><input type="checkbox" name="is_dubbed" value="1"{{if .Form.IsDubbed}} checked{{end}}> Dabing</label>
+<label class="check"><input type="checkbox" name="pinned" value="1"{{if .Form.Pinned}} checked{{end}}> Připnout (v katalogu navrchu)</label>
 {{if not .IsSeries}}<label class="field"><span class="label">URL{{if .Source}} <span class="pill">{{.Source}}</span>{{end}}</span><input type="url" name="url" value="{{.Form.URL}}" required>
 {{template "err" index .Fields "url"}}{{if .DupHref}}<a href="{{.DupHref}}">Otevřít existující</a>{{end}}</label>{{end}}
 <div class="row2">
 <label class="field"><span class="label">ČSFD (%)</span><input type="number" name="csfd_percent" value="{{.Form.CsfdPercent}}" min="0" max="100">{{template "err" index .Fields "csfd_percent"}}</label>
 <label class="field"><span class="label">Odkaz na ČSFD</span><input type="url" name="csfd_url" value="{{.Form.CsfdURL}}">{{template "err" index .Fields "csfd_url"}}</label>
 </div>
+<label class="field"><span class="label">Režie (víc režisérů oddělených čárkou; režisér s aspoň třemi tituly bez vlastní kolekce má v katalogu automatickou kolekci)</span><input type="text" name="director" value="{{.Form.Director}}" maxlength="200">{{template "err" index .Fields "director"}}</label>
+<label class="field"><span class="label">Kolekce (čárkou; tituly se stejnou kolekcí jsou v katalogu jedna dlaždice, např. „Hajao Mijazaki“; titul může být ve více)</span><input type="text" name="collection" value="{{.Form.Collection}}" list="collections" maxlength="100">{{template "err" index .Fields "collection"}}<datalist id="collections">{{range .Collections}}<option value="{{.}}">{{end}}</datalist></label>
 <label class="field"><span class="label">Štítky (oddělené čárkou, max. 20)</span><input type="text" name="tags" value="{{.Form.Tags}}">{{template "err" index .Fields "tags"}}</label>
 <h2>Hlavní obrázek</h2><p class="hint">{{index .Limits "poster"}}. Náhled se ořezává na 16:9.</p>
-{{template "choices" (dict "Name" "poster_file" "Items" .Posters "Current" .Form.PosterFile)}}
+{{template "choices" (dict "Name" "poster_file" "Items" .Posters "More" .MorePosters "Current" .Form.PosterFile)}}
 <label class="field"><span class="label">nebo nahrát nový</span><input type="file" name="poster_upload" accept="image/jpeg,image/png,image/webp"></label>{{template "err" index .Fields "poster_file"}}
 <h2>GIF náhled</h2><p class="hint">{{index .Limits "preview"}}.</p>
-{{template "choices" (dict "Name" "preview_file" "Items" .Previews "Current" .Form.PreviewFile)}}
+{{template "choices" (dict "Name" "preview_file" "Items" .Previews "More" .MorePreviews "Current" .Form.PreviewFile)}}
 <label class="field"><span class="label">nebo nahrát nový</span><input type="file" name="preview_upload" accept="image/gif"></label>{{template "err" index .Fields "preview_file"}}
 <div class="actions"><button class="btn primary" type="submit">Uložit</button>{{if .ID}}<a class="btn danger" href="/admin/titles/{{.ID}}/delete">Smazat</a>{{end}}<a class="btn" href="/admin/titles">Zrušit</a></div>
 </form>
+{{if and .ID .CanRescan}}<form class="toolbar" method="post" action="/admin/importer/rescan">{{template "csrf" .CSRF}}<input type="hidden" name="title" value="{{.ID}}">
+<details class="menu"><summary class="btn small" aria-label="Další akce">…</summary><div class="menu-body">
+<button class="btn small" type="submit" name="do" value="images">Aktualizovat obrázky</button>
+<button class="btn small" type="submit" name="do" value="links">Zkontrolovat odkazy</button>
+{{if .CanDirectors}}<button class="btn small" type="submit" name="do" value="metadata">Aktualizovat metadata</button>{{end}}
+</div></details></form>{{end}}
 {{if and .ID .IsSeries}}
 <h2>Řady</h2>
 {{range .Seasons}}<details id="season-{{.ID}}"{{if or $.Flash $.Error}} open{{end}}><summary>{{.Number}}. řada{{if .Name}} – {{.Name}}{{end}} <span class="dim">&nbsp;({{len .Episodes}})</span></summary>

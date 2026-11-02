@@ -107,6 +107,8 @@ func (p *Pages) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", p.catalogPage)
 	mux.HandleFunc("GET /title.html", p.titlePage)
 	mux.HandleFunc("GET /pick.html", p.pickPage)
+	mux.HandleFunc("GET /play", p.playPage)
+	mux.HandleFunc("POST /pin", p.pinPage)
 	mux.HandleFunc("GET /bg.css", p.backgroundCSS)
 	p.mountAdmin(mux)
 }

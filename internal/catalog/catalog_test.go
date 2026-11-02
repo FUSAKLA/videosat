@@ -114,3 +114,53 @@ func TestSuggestTitlesFirstThenEpisodes(t *testing.T) {
 	assert.Empty(t, s.Suggest("  ", 5))
 	assert.Empty(t, s.Suggest("neexistuje", 5))
 }
+
+func TestDirectorWithEnoughTitlesGetsACollection(t *testing.T) {
+	s := Build([]model.Title{
+		{ID: 1, Type: model.TypeFilm, Name: "A", Director: ptr("Hayao Miyazaki")},
+		{ID: 2, Type: model.TypeFilm, Name: "B", Director: ptr("hayao miyazaki, Someone")},
+		{ID: 3, Type: model.TypeFilm, Name: "C", Director: ptr("Hayao Miyazaki")},
+		{ID: 4, Type: model.TypeFilm, Name: "D", Director: ptr("Tomm Moore")},
+		{ID: 5, Type: model.TypeFilm, Name: "E", Director: ptr("Tomm Moore")},
+		{ID: 6, Type: model.TypeFilm, Name: "F"},
+	})
+	assert.Equal(t, []string{"Hayao Miyazaki"}, s.Get(1).CollectionNames())
+	assert.Equal(t, []string{"Hayao Miyazaki"}, s.Get(2).CollectionNames(), "the first director, case does not matter")
+	assert.Empty(t, s.Get(4).CollectionNames(), "two titles are not enough")
+	assert.Empty(t, s.Get(6).CollectionNames())
+	assert.Equal(t, []int64{1, 2, 3}, ids(s.List(Query{Collection: "hayao miyazaki"})))
+	assert.Equal(t, []int64{1, 2, 3}, ids(s.List(Query{Q: "miyazaki"})), "the director is searchable")
+}
+
+func TestOwnCollectionBeatsTheDirectorsAndDoesNotCount(t *testing.T) {
+	s := Build([]model.Title{
+		{ID: 1, Type: model.TypeFilm, Name: "A", Director: ptr("X"), Collections: []string{"Moje"}},
+		{ID: 2, Type: model.TypeFilm, Name: "B", Director: ptr("X")},
+		{ID: 3, Type: model.TypeFilm, Name: "C", Director: ptr("X")},
+	})
+	assert.Equal(t, []string{"Moje"}, s.Get(1).CollectionNames())
+	assert.Empty(t, s.Get(2).CollectionNames(), "a title in its own collection is not counted for the director")
+	assert.Equal(t, []string{"Moje"}, s.Collections())
+}
+
+func TestTitleInSeveralCollections(t *testing.T) {
+	s := Build([]model.Title{
+		{ID: 1, Type: model.TypeFilm, Name: "A", Collections: []string{"Moje", "Ghibli"}},
+		{ID: 2, Type: model.TypeFilm, Name: "B", Collections: []string{"ghibli"}},
+		{ID: 3, Type: model.TypeFilm, Name: "C"},
+	})
+	assert.Equal(t, []int64{1, 2}, ids(s.List(Query{Collection: "Ghibli"})), "a title is found in each of its collections")
+	assert.Equal(t, []int64{1}, ids(s.List(Query{Collection: "moje"})))
+	assert.Equal(t, []string{"Ghibli", "Moje"}, s.Collections(), "one spelling per name")
+}
+
+func TestSearchFindsTagsCollectionsAndDirectors(t *testing.T) {
+	s := Build([]model.Title{
+		{ID: 1, Type: model.TypeFilm, Name: "A", Tags: []string{"pohádka"}, Director: ptr("Hayao Miyazaki")},
+		{ID: 2, Type: model.TypeFilm, Name: "B", Collections: []string{"Ghibli"}},
+		{ID: 3, Type: model.TypeFilm, Name: "C"},
+	})
+	assert.Equal(t, []int64{1}, ids(s.List(Query{Q: "pohadka"})), "a tag, without diacritics")
+	assert.Equal(t, []int64{2}, ids(s.List(Query{Q: "ghibli"})), "a collection")
+	assert.Equal(t, []int64{1}, ids(s.List(Query{Q: "miyazaki"})), "a director")
+}

@@ -61,3 +61,48 @@ func TestBuildGIF(t *testing.T) {
 		}
 	})
 }
+
+func TestLargeThumbURL(t *testing.T) {
+	if got := largeThumbURL("https://thumb.prehrajto.cz//4/b/ab/1.jpg"); got != "https://thumb.prehrajto.cz//4/b/ab/index/1.jpg" {
+		t.Fatalf("got %q", got)
+	}
+	if got := largeThumbURL("https://x/cover.png"); got != "" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestAdaptivePaletteKeepsTheColorsOfTheImage(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ { // a skin tone and a green: neither is in the 216 web colors
+			if x < 32 {
+				img.Set(x, y, color.RGBA{233, 190, 160, 255})
+			} else {
+				img.Set(x, y, color.RGBA{37, 160, 97, 255})
+			}
+		}
+	}
+	pal := adaptivePalette(img, 256)
+	if len(pal) != 2 {
+		t.Fatalf("a two-color image needs two colors, got %d", len(pal))
+	}
+	for _, want := range []color.RGBA{{233, 190, 160, 255}, {37, 160, 97, 255}} {
+		if pal.Convert(want) != color.Color(want) {
+			t.Errorf("%v is not reproduced exactly: %v", want, pal.Convert(want))
+		}
+	}
+}
+
+func TestThumbURLFromTheLinkOfARecording(t *testing.T) {
+	tests := []struct{ link, want string }{
+		{"https://prehraj.to/mach-a-sebestova-k-tabuli-1985-cz-dabing/25ec799d5d1bcd18", "https://thumb.prehrajto.cz/2/5/e/c/7/9/25ec799d5d1bcd18/1.jpg"},
+		{"https://prehraj.to/med-a-ctyrlistek-s01e04-czdab/61bbb476877e5", "https://thumb.prehrajto.cz/6/1/b/b/b/4/61bbb476877e5/1.jpg"},
+		{"https://prehraj.to/clanek", ""},
+		{"https://www.dafilms.cz/film/1-x", ""},
+	}
+	for _, tt := range tests {
+		if got := ThumbURL(tt.link); got != tt.want {
+			t.Errorf("ThumbURL(%q) = %q; chci %q", tt.link, got, tt.want)
+		}
+	}
+}

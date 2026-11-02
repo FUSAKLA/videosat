@@ -64,6 +64,15 @@ func TestMatchesNameIgnoresDiacritics(t *testing.T) {
 	if !matchesName("Pohádky o mašinkách", "POHADKY O MASINKACH S01E01") {
 		t.Error("diacritics and letter case should be ignored")
 	}
+	if !matchesName("Mimoni: Padouch přichází", "Mimoni - Padouch přichází (2022) CZ dabing") || !matchesName("Letadla 2: Hasiči a záchranáři", "Letadla 2 - Hasiči a záchranáři") {
+		t.Error("punctuation of the searched name must not have to be in the recording name")
+	}
+	if !matchesNameApprox("Kirikou a čarodějnice", "Kiriku a čarodějnice (1998) CZ") || !matchesNameApprox("Ernest a Celestina", "Ernest a Célestine CZ dabing") {
+		t.Error("a word spelled a little differently must match approximately")
+	}
+	if matchesNameApprox("Auta 2", "Auta 3 CZ") || matchesNameApprox("Pavouk Lukáš", "Mlsné medvědí příběhy") {
+		t.Error("numbers and different words must not match approximately")
+	}
 	if matchesName("Pavouk Lukáš", "Mlsné medvědí příběhy") {
 		t.Error("an unrelated name must not match")
 	}

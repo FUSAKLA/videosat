@@ -98,3 +98,38 @@ func (s *Server) processWanted(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusAccepted, map[string]int{"queued": svc.Process(in.Keys, in.Fresh)})
 }
+
+func (s *Server) rescanStatus(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.importerOr404(w)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, svc.RescanStatus())
+}
+
+func (s *Server) startRescan(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.importerOr404(w)
+	if !ok {
+		return
+	}
+	var in struct {
+		TitleIDs []int64 `json:"title_ids"`
+		Links    *bool   `json:"links"`
+		Images   bool    `json:"images"`
+		Metadata bool    `json:"metadata"`
+		Refresh  bool    `json:"refresh"` // the old form: all three
+	}
+	if r.ContentLength != 0 && !decode(w, r, &in) {
+		return
+	}
+	o := importer.RescanOptions{TitleIDs: in.TitleIDs, Links: in.Links == nil || *in.Links || in.Refresh, Images: in.Images || in.Refresh, Metadata: in.Metadata || in.Refresh}
+	if !o.Links && !o.Images && !o.Metadata {
+		writeErrorf(w, http.StatusBadRequest, "validation", "Vyber aspoň jednu akci.")
+		return
+	}
+	if !svc.StartRescan(o) {
+		writeErrorf(w, http.StatusConflict, "in_use", "Kontrola už běží.")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
+}

@@ -393,6 +393,64 @@ paths:
                   queued: { type: integer }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/rescan:
+    get:
+      summary: State and result of the last rescan of the links
+      responses:
+        "200":
+          description: Progress (running, phase, done, total) and the broken links found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  running: { type: boolean }
+                  phase: { type: string, description: "links | images | metadata" }
+                  done: { type: integer }
+                  total: { type: integer }
+                  refreshed: { type: integer }
+                  finished: { type: string, format: date-time }
+                  broken:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        title_id: { type: integer }
+                        title: { type: string }
+                        where: { type: string }
+                        url: { type: string }
+                        reason: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      summary: Checks that the links of the titles still lead to a video
+      description: >
+        Runs in the background. By default only the links are checked (`links`), broken ones are only reported (nothing is
+        deleted). With `images` the small images made by the importer are renewed from the larger snapshots, with `metadata`
+        the missing directors are looked up. `refresh` (the old form) means all three.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title_ids: { type: array, items: { type: integer }, description: Only these titles (default all) }
+                links: { type: boolean, description: Check the links (default true unless other actions are chosen explicitly) }
+                images: { type: boolean }
+                metadata: { type: boolean }
+                refresh: { type: boolean, description: Deprecated; all three actions }
+      responses:
+        "202":
+          description: Started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  started: { type: boolean }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/settings:
     get:
       summary: Catalog settings (background and theme)
@@ -667,6 +725,7 @@ components:
         age_min: { type: integer, nullable: true }
         audio_lang: { type: string, nullable: true }
         is_dubbed: { type: boolean }
+        pinned: { type: boolean, description: Shown first in the catalog }
         csfd_percent: { type: integer, nullable: true }
         runtime_min: { type: integer, nullable: true }
         season_count: { type: integer }
@@ -709,6 +768,9 @@ components:
             csfd_url: { type: string, nullable: true }
             poster_file: { type: string, nullable: true }
             preview_file: { type: string, nullable: true }
+            collections: { type: array, items: { type: string } }
+            director: { type: string, nullable: true }
+            last_episode_id: { type: integer, nullable: true, description: The episode of a series played last (set by playing on the pages and by random-episode) }
             seasons: { type: array, items: { $ref: "#/components/schemas/Season" } }
     TitleInput:
       type: object
@@ -721,6 +783,7 @@ components:
         age_min: { type: integer, nullable: true }
         audio_lang: { type: string, nullable: true }
         is_dubbed: { type: boolean }
+        pinned: { type: boolean }
         subtitle_langs: { type: array, items: { type: string } }
         url: { type: string, nullable: true }
         runtime_min: { type: integer, nullable: true }
@@ -728,6 +791,8 @@ components:
         csfd_url: { type: string, nullable: true }
         poster_file: { type: string, nullable: true }
         preview_file: { type: string, nullable: true }
+        collections: { type: array, items: { type: string } }
+        director: { type: string, nullable: true }
         tags: { type: array, items: { type: string } }
         seasons: { type: array, items: { $ref: "#/components/schemas/SeasonInput" } }
     SeasonInput:

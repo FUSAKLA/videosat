@@ -114,6 +114,8 @@ func (s *Server) Routes() []Route {
 		{"PUT", v + "/wanted/{key}", true, s.saveWanted},
 		{"DELETE", v + "/wanted/{key}", true, s.deleteWanted},
 		{"POST", v + "/wanted/process", true, s.processWanted},
+		{"GET", v + "/rescan", true, s.rescanStatus},
+		{"POST", v + "/rescan", true, s.startRescan},
 		{"PATCH", v + "/settings", true, s.patchSettings},
 		{"GET", v + "/admin/stats", true, s.stats},
 		{"GET", v + "/admin/backup", true, s.backup},

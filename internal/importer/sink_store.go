@@ -112,6 +112,14 @@ func (s *StoreSink) Fill(ctx context.Context, have model.Title, found titles.Tit
 		in.Description, changed = &found.Description, true
 		added = append(added, "description")
 	}
+	if !hasText(have.Director) && found.Director != "" {
+		in.Director, changed = &found.Director, true
+		added = append(added, "director")
+	}
+	if len(have.Collections) == 0 && found.Collection != "" { // not again after the collection was taken off on purpose
+		in.Collections, changed = []string{found.Collection}, true
+		added = append(added, "collection")
+	}
 	if have.Year == nil && found.Year != nil {
 		in.Year, changed = found.Year, true
 		added = append(added, "year")
@@ -212,3 +220,71 @@ func (s *StoreSink) fillEpisodes(ctx context.Context, have model.Title, found ti
 }
 
 func hasText(s *string) bool { return s != nil && *s != "" }
+
+// MediaWidths returns the width of every media file (to tell the small images of the importer from the ones uploaded by hand).
+func (s *StoreSink) MediaWidths(ctx context.Context) (map[string]int, error) {
+	all, err := s.Store.ListMedia(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(all))
+	for _, m := range all {
+		out[m.File] = m.Width
+	}
+	return out, nil
+}
+
+// SetTitleImages replaces the poster and/or the preview of a title (an empty name leaves it as it is).
+func (s *StoreSink) SetTitleImages(ctx context.Context, id int64, poster, preview string) error {
+	t, err := s.Store.GetTitle(ctx, id)
+	if err != nil {
+		return err
+	}
+	in := t.Input()
+	if poster != "" {
+		in.PosterFile = &poster
+	}
+	if preview != "" {
+		in.PreviewFile = &preview
+	}
+	if err := s.Store.UpdateTitle(ctx, id, in); err != nil {
+		return err
+	}
+	return s.reload(ctx)
+}
+
+// SetEpisodeImages replaces the poster and/or the preview of an episode of the title.
+func (s *StoreSink) SetEpisodeImages(ctx context.Context, titleID, episodeID int64, poster, preview string) error {
+	t, err := s.Store.GetTitle(ctx, titleID)
+	if err != nil {
+		return err
+	}
+	for _, se := range t.Seasons {
+		for _, e := range se.Episodes {
+			if e.ID != episodeID {
+				continue
+			}
+			in := e.Input()
+			if poster != "" {
+				in.PosterFile = &poster
+			}
+			if preview != "" {
+				in.PreviewFile = &preview
+			}
+			if err := s.Store.UpdateEpisode(ctx, episodeID, in); err != nil {
+				return err
+			}
+			return s.reload(ctx)
+		}
+	}
+	return db.ErrNotFound
+}
+
+// DropMedia deletes media files that nothing uses any more; the ones still in use are left (that is not an error).
+func (s *StoreSink) DropMedia(ctx context.Context, files ...string) {
+	for _, f := range files {
+		if f != "" {
+			_ = s.Media.Delete(ctx, f)
+		}
+	}
+}

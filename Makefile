@@ -4,6 +4,10 @@ DEV_DATA ?= ./dev-data
 DEV_ENV  := KATALOG_DATA_DIR=$(DEV_DATA) KATALOG_ADDR=:8080 KATALOG_ADMIN_PIN=123456 \
             KATALOG_API_TOKEN=dev-token-dev-token-dev-token-dev-token
 
+# local settings that are not committed (e.g. KATALOG_TMDB_KEY=...), read by make run
+-include .env.local
+export
+
 .PHONY: test build build-arm64 build-local run test-on-pi deploy
 
 test:

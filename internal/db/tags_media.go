@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"katalog/internal/model"
@@ -210,4 +211,105 @@ func (s *Store) Stats(ctx context.Context, dataDir string) (Stats, error) {
 	}
 	st.DiskFree = int64(fs.Bavail) * int64(fs.Bsize)
 	return st, nil
+}
+
+// AddToCollection puts the titles into a collection (the ones that are in it already stay as they are).
+func (s *Store) AddToCollection(ctx context.Context, ids []int64, name string) error {
+	name = strings.Join(strings.Fields(name), " ")
+	if name == "" {
+		return model.FieldErrors{"collection": "povinné"}
+	}
+	if len([]rune(name)) > 100 {
+		return model.FieldErrors{"collection": "nejvýše 100 znaků"}
+	}
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, id := range ids {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO title_collections(title_id, name) SELECT id, ? FROM titles WHERE id = ?`, name, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// RemoveFromCollection takes one title out of a collection.
+func (s *Store) RemoveFromCollection(ctx context.Context, id int64, name string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM title_collections WHERE title_id = ? AND name = ?`, id, name)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// AddTagToTitles puts a tag (a new or an existing one) on the titles.
+func (s *Store) AddTagToTitles(ctx context.Context, ids []int64, name string) error {
+	name = model.NormalizeTag(name)
+	if n := len([]rune(name)); n < 1 || n > 40 {
+		return model.FieldErrors{"tag": "povinné, 1 až 40 znaků"}
+	}
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO tags(name) VALUES (?)`, name); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO title_tags(title_id, tag_id) SELECT ?, t.id FROM tags t, titles x WHERE t.name = ? AND x.id = ?`, id, name, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// RemoveTagFromTitle takes a tag off one title; a tag nobody has any more is deleted.
+func (s *Store) RemoveTagFromTitle(ctx context.Context, id int64, name string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM title_tags WHERE title_id = ? AND tag_id IN (SELECT id FROM tags WHERE name = ?)`, id, name)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM title_tags)`)
+		return err
+	})
+}
+
+// RenameTagByName renames a tag everywhere; a match with an existing tag is a merge.
+func (s *Store) RenameTagByName(ctx context.Context, from, to string) error {
+	var id int64
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM tags WHERE name = ?`, from).Scan(&id); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	return s.RenameTag(ctx, id, to)
+}
+
+// RenameCollection renames a collection for all its titles; a match with an existing one is a merge.
+func (s *Store) RenameCollection(ctx context.Context, from, to string) error {
+	to = strings.Join(strings.Fields(to), " ")
+	if to == "" || len([]rune(to)) > 100 {
+		return model.FieldErrors{"collection": "povinné, nejvýše 100 znaků"}
+	}
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE OR IGNORE title_collections SET name = ? WHERE name = ?`, to, from)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		// titles that were in both stay in the target only
+		res, err = tx.ExecContext(ctx, `DELETE FROM title_collections WHERE name = ?`, from)
+		if err != nil {
+			return err
+		}
+		m, _ := res.RowsAffected()
+		if n+m == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }

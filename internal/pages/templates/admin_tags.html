@@ -1,5 +1,0 @@
-{{define "content"}}<h1>Štítky</h1><div class="list">
-{{range .Tags}}<div class="item"><form class="grow inline" method="post" action="/admin/tags/{{.ID}}">{{template "csrf" $.CSRF}}
-<input type="text" name="name" value="{{.Name}}" aria-label="Název štítku"><span class="dim"> {{.Count}}×</span> <button class="btn small" type="submit">Přejmenovat</button></form>
-<a class="btn small danger" href="/admin/tags/{{.ID}}/delete">Smazat</a></div>
-{{else}}<p class="dim">Zatím žádné štítky.</p>{{end}}</div>{{end}}

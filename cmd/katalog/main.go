@@ -101,7 +101,7 @@ func serve() error {
 	var imp *importer.Service
 	if cfg.ImportEnabled {
 		imp, err = importer.New(importer.Options{
-			Dir: cfg.ImportDir(), Wanted: st, Logger: log, AutoStart: cfg.ImportAutoStart,
+			Dir: cfg.ImportDir(), Wanted: st, Logger: log, AutoStart: cfg.ImportAutoStart, TMDBKey: cfg.TMDBKey,
 			Sink: &importer.StoreSink{Store: st, Media: mm, Reload: srv.Reload},
 		})
 		if err != nil {

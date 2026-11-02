@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 const minTokenLen = 32
@@ -28,6 +29,8 @@ type Config struct {
 	ImportEnabled bool
 	// ImportAutoStart makes the importer work through the unfinished wanted titles whenever the server starts.
 	ImportAutoStart bool
+	// TMDBKey is the key to The Movie Database (v3 key or v4 token); with it the importer looks up the directors.
+	TMDBKey string
 }
 
 func (c *Config) DBPath() string      { return filepath.Join(c.DataDir, "catalog.db") }
@@ -85,6 +88,7 @@ func Load(getenv func(string) string, requireSecrets bool) (*Config, error) {
 		MaxBackgroundUploadBytes: num("KATALOG_MAX_BACKGROUND_UPLOAD_BYTES", 20<<20),
 		ImportEnabled:            flag("KATALOG_IMPORT", true),
 		ImportAutoStart:          flag("KATALOG_IMPORT_AUTOSTART", false),
+		TMDBKey:                  strings.TrimSpace(getenv("KATALOG_TMDB_KEY")),
 	}
 	if requireSecrets {
 		if c.AdminPIN == "" {

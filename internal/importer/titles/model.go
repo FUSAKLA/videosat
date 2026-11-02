@@ -36,6 +36,8 @@ type Title struct {
 	URL         string   `json:"url,omitempty"`
 	RuntimeMin  *int     `json:"runtime_min,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
+	Collection  string   `json:"collection,omitempty"`
+	Director    string   `json:"director,omitempty"`
 	PosterFile  string   `json:"poster_file,omitempty"`
 	PreviewFile string   `json:"preview_file,omitempty"`
 	Seasons     []Season `json:"seasons,omitempty"`

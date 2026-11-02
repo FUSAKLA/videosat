@@ -11,19 +11,20 @@ import (
 
 // Want is the request for one title: what to look for on prehraj.to and how to describe the result.
 type Want struct {
-	Name    string   `json:"name" yaml:"name,omitempty"`             // the name to search for
-	Title   string   `json:"title,omitempty" yaml:"title,omitempty"` // the displayed name in the catalog (default: Name)
-	Kind    string   `json:"kind" yaml:"kind,omitempty"`             // series | film
-	Aka     []string `json:"aka,omitempty" yaml:"aka,omitempty"`     // other names to search for
-	Exclude []string `json:"exclude,omitempty" yaml:"exclude,omitempty"`
-	Tags    []string `json:"tags,omitempty" yaml:"tags,omitempty"`
-	Lang    string   `json:"lang,omitempty" yaml:"lang,omitempty"` // audio language (ISO 639-1), default cs, "-" for none
-	Desc    string   `json:"desc,omitempty" yaml:"desc,omitempty"`
-	Year    int      `json:"year,omitempty" yaml:"year,omitempty"`
-	Age     int      `json:"age,omitempty" yaml:"age,omitempty"`
-	Dub     bool     `json:"dub,omitempty" yaml:"dub,omitempty"`         // prefer and mark as dubbed
-	Eps     string   `json:"eps,omitempty" yaml:"eps,omitempty"`         // series: the episode counts of the seasons ("26,26") or "auto" (default)
-	MinMin  int      `json:"min_min,omitempty" yaml:"min_min,omitempty"` // film: the shortest recording in minutes (default 40)
+	Name       string   `json:"name" yaml:"name,omitempty"`             // the name to search for
+	Title      string   `json:"title,omitempty" yaml:"title,omitempty"` // the displayed name in the catalog (default: Name)
+	Kind       string   `json:"kind" yaml:"kind,omitempty"`             // series | film
+	Aka        []string `json:"aka,omitempty" yaml:"aka,omitempty"`     // other names to search for
+	Exclude    []string `json:"exclude,omitempty" yaml:"exclude,omitempty"`
+	Tags       []string `json:"tags,omitempty" yaml:"tags,omitempty"`
+	Collection string   `json:"collection,omitempty" yaml:"collection,omitempty"` // the group the title belongs to in the catalog
+	Lang       string   `json:"lang,omitempty" yaml:"lang,omitempty"`             // audio language (ISO 639-1), default cs, "-" for none
+	Desc       string   `json:"desc,omitempty" yaml:"desc,omitempty"`
+	Year       int      `json:"year,omitempty" yaml:"year,omitempty"`
+	Age        int      `json:"age,omitempty" yaml:"age,omitempty"`
+	Dub        bool     `json:"dub,omitempty" yaml:"dub,omitempty"`         // prefer and mark as dubbed
+	Eps        string   `json:"eps,omitempty" yaml:"eps,omitempty"`         // series: the episode counts of the seasons ("26,26") or "auto" (default)
+	MinMin     int      `json:"min_min,omitempty" yaml:"min_min,omitempty"` // film: the shortest recording in minutes (default 40)
 }
 
 // Found is the outcome of a search: the title for the catalog, the review report and the recordings whose images it needs
@@ -47,7 +48,7 @@ func (w Want) build(typ string) outTitle {
 		lang = ""
 	}
 	return outTitle{Type: typ, Name: display, Description: w.Desc, Year: intPtr(w.Year), AgeMin: intPtr(w.Age),
-		AudioLang: lang, IsDubbed: w.Dub, Tags: w.Tags}
+		AudioLang: lang, IsDubbed: w.Dub, Tags: w.Tags, Collection: w.Collection}
 }
 
 // parseEps converts "26,26" to the episode counts of the seasons; "auto" means find out the count by searching (auto = true).
@@ -279,30 +280,45 @@ func Film(c *Client, cf Want) (*Found, error) {
 	}
 	names := append([]string{cf.Name}, cf.Aka...)
 	pool := map[string]Result{}
+	var rej rejected
+	var all []Result // everything the searches returned, for the approximate pass
 	for i, n := range names {
 		if cf.Year > 0 && i == 0 {
 			if rs, err := c.Search(n + " " + strconv.Itoa(cf.Year)); err == nil {
-				addMatching(&cf, pool, rs, names, minMin)
+				addMatching(&cf, pool, rs, names, minMin, &rej)
+				all = append(all, rs...)
 			}
 		}
 		rs, err := c.Search(n)
 		if err != nil {
 			return nil, err
 		}
-		addMatching(&cf, pool, rs, names, minMin)
+		addMatching(&cf, pool, rs, names, minMin, &rej)
+		all = append(all, rs...)
+	}
+	approx := false
+	if len(pool) == 0 { // nothing by name: accept a recording whose words are only spelled a little differently (Kiriku / Kirikou)
+		for _, r := range all {
+			if r.Dur >= minMin*60 && !reBad.MatchString(r.Title) && cf.acceptsApprox(r.Title, names) {
+				pool[r.URL], approx = r, true
+			}
+		}
 	}
 	var list []Result
 	for _, r := range pool {
 		list = append(list, r)
 	}
 	if len(list) == 0 {
-		return nil, fmt.Errorf("film %q: nothing suitable (duration ≥ %d min) found", cf.Name, minMin)
+		return nil, fmt.Errorf("film %q: nothing suitable found (%s; duration ≥ %d min; searched: %s)", cf.Name, rej, minMin, strings.Join(names, ", "))
 	}
 	ranked := rank(list, cf.Dub)
 	best := ranked[0]
 	t := cf.build("film")
 	t.URL, t.RuntimeMin = best.URL, minutes(best.Dur)
 	t.Meta = &outMeta{Confidence: "single", FilmIDs: []int{best.ID}, PosterID: best.ID}
+	if approx {
+		t.Meta.Review = append(t.Meta.Review, "the recording was matched by an approximate name, check that it is the right film")
+	}
 	if cf.Dub && !reDub.MatchString(best.Title) {
 		t.Meta.Review = append(t.Meta.Review, "the chosen recording has no dubbing mark in its name, check the language")
 	}
@@ -318,12 +334,24 @@ func Film(c *Client, cf Want) (*Found, error) {
 	return &Found{Title: t, Report: rep.String(), Recordings: []Result{best}}, nil
 }
 
-func addMatching(cf *Want, pool map[string]Result, rs []Result, names []string, minMin int) {
+// rejected counts why the search results of a film were not taken (to say so when nothing is found).
+type rejected struct{ seen, short, bad, name int }
+
+func (r rejected) String() string {
+	return fmt.Sprintf("%d results, %d too short, %d trailers etc., %d with another name", r.seen, r.short, r.bad, r.name)
+}
+
+func addMatching(cf *Want, pool map[string]Result, rs []Result, names []string, minMin int, rej *rejected) {
 	for _, r := range rs {
-		if r.Dur < minMin*60 || reBad.MatchString(r.Title) {
-			continue
-		}
-		if cf.accepts(r.Title, names) {
+		rej.seen++
+		switch {
+		case r.Dur < minMin*60:
+			rej.short++
+		case reBad.MatchString(r.Title):
+			rej.bad++
+		case !cf.accepts(r.Title, names):
+			rej.name++
+		default:
 			pool[r.URL] = r
 		}
 	}
@@ -339,6 +367,25 @@ func (c *Want) accepts(title string, names []string) bool {
 	}
 	for _, n := range names {
 		if matchesName(n, title) {
+			return true
+		}
+	}
+	return false
+}
+
+// acceptsApprox is accepts with words that may differ by a letter or two; a year in the recording name must be the wanted one.
+func (c *Want) acceptsApprox(title string, names []string) bool {
+	ft := fold(title)
+	for _, x := range c.Exclude {
+		if strings.Contains(ft, fold(x)) {
+			return false
+		}
+	}
+	if y := reYearIn.FindString(title); y != "" && c.Year > 0 && y != strconv.Itoa(c.Year) {
+		return false
+	}
+	for _, n := range names {
+		if matchesNameApprox(n, title) {
 			return true
 		}
 	}

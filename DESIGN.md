@@ -38,9 +38,10 @@ web/               statika (CSS, JS, diagnostika), go:embed
 
 ## Datový model
 
-`titles` (typ `film|series|video`, název, původní název, popis, rok, věk, jazyk zvuku, dabing, titulky, `url`, odvozený `source`, délka, ČSFD % a odkaz, `poster_file`, `preview_file`) → `seasons` → `episodes` (číslo, název, `url`, délka, vlastní `poster_file` a `preview_file`). Dále `tags` + `title_tags`, `media` (druh `poster|preview|background`), `settings` (motiv, pozadí, stránkování), `search_history`, `wanted` (seznam přání pro importér).
+`titles` (typ `film|series|video`, název, původní název, popis, rok, věk, jazyk zvuku, dabing, titulky, `url`, odvozený `source`, délka, ČSFD % a odkaz, `poster_file`, `preview_file`, `collection`, `director`, `pinned`, `last_episode_id`) → `seasons` → `episodes` (číslo, název, `url`, délka, vlastní `poster_file` a `preview_file`). Dále `tags` + `title_tags`, `media` (druh `poster|preview|background`), `settings` (motiv, pozadí, stránkování), `search_history`, `wanted` (seznam přání pro importér).
 
 Pravidla:
+- `pinned` titly jsou v katalogu první (v pořadí řazení). `last_episode_id` si pamatuje naposledy přehraný díl seriálu: díly na stránkách vedou přes `GET /play?e=<id>` (zapíše a přesměruje na původní web), stejně tak `random-episode`. Stránka seriálu díl označí „Naposledy“ a otevře se na jeho stránce.
 - `url` je povinná u filmu a videa, zakázaná u seriálu (tam mají URL epizody). Unikátní napříč `titles.url` a `episodes.url`; duplicita vrací 409 s `existing`.
 - `source` se odvodí z hostitele URL (`prehrajto`, `dafilms`, jinak `other`), klient ho neposílá.
 - Štítky: malá písmena, sloučené mezery, 1–40 znaků, max. 20 na titul.
@@ -91,15 +92,15 @@ Vestavěný prohlížeč projektoru (Chrome engine, neznámá verze), kurzor se 
 
 Hodnoty (počty dlaždic, stránkování, `DetailImagePlays`) jsou konstanty v `internal/pages/pages.go` a musí odpovídat třídám `cols-N`/`rows-N` v `web/css/catalog.css`.
 
-Obrazovky: katalog `/` (hledání s našeptávačem, čipy délky a štítků, přepínač Dlaždice / Seznam, ▶ přímo na dlaždici, ⚙ do administrace), výběr všech štítků a jazyka `/pick.html`, detail filmu a seriálu `/title.html?id=` (řady, filtr délky, díly jako dlaždice s náhledem), diagnostika `/diag.html` (není nikde linkovaná; klávesy, kurzor, podpora funkcí, rolování, GIF, velikost cílů).
+Obrazovky: katalog `/` (tituly se stejnou kolekcí jsou jedna dlaždice, `/?collection=` je otevře; hledání s našeptávačem, čipy délky a štítků, přepínač Dlaždice / Seznam, ▶ přímo na dlaždici, ⚙ do administrace), výběr všech štítků a jazyka `/pick.html`, detail filmu a seriálu `/title.html?id=` (řady, filtr délky, díly jako dlaždice s náhledem), diagnostika `/diag.html` (není nikde linkovaná; klávesy, kurzor, podpora funkcí, rolování, GIF, velikost cílů).
 
 ## Administrace (`/admin/`)
 
-Formuláře renderované serverem, POST s přesměrováním, funguje od šířky 360 px na mobilu. Sekce: Tituly (formulář titulu, řady a epizody, hromadné vložení epizod s náhledem), Štítky (přejmenování = sloučení, mazání), Média (nahrání, nepoužité soubory, pozadí), Import (seznam přání a stav importéru), Nastavení (motiv, pozadí, stránky/posun, statistiky, záloha DB). Mazání vždy přes potvrzovací stránku.
+Formuláře renderované serverem, POST s přesměrováním, funguje od šířky 360 px na mobilu. Sekce: Tituly (výběr; hromadné přidání štítku a kolekce, × na odznaku je odebere; kontrola odkazů, formulář titulu, řady a epizody, hromadné vložení epizod s náhledem), Fronta (stav zpracování, jen nehotové položky), Přidat (rychlé přidání titulů, podrobná položka a YAML), Nastavení (motiv, pozadí katalogu jako dlaždice s nahráním, stránky/posun, statistiky, záloha DB). Mazání vždy přes potvrzovací stránku.
 
 ## Import titulů
 
-Seznam „co chceme“ je v tabulce `wanted`. Importér najde položku na DAFilms (sekce Junior), záložně na přehraj.to, stáhne obrázky, ze snímků složí GIF náhled a doplní katalog; doplňuje jen to, co chybí, nic nepřepisuje. Přehraj.to pustí asi 5 dotazů za minutu (importér má rozpočet 5 dotazů za 62 s), stav je v `<data>/import/state.json`, přerušený běh pokračuje. Další podrobnosti v README.
+Seznam „co chceme“ je v tabulce `wanted`. Importér najde položku na DAFilms (sekce Junior), záložně na přehraj.to, stáhne obrázky, ze snímků složí GIF náhled a doplní katalog; doplňuje jen to, co chybí, nic nepřepisuje. Režii (a rok) dohledává na TMDB, je-li nastaven `KATALOG_TMDB_KEY`. **Rescan** (`POST /api/v1/rescan`, seznam Tituly s výběrem, formulář titulu) ověří, že odkazy ještě vedou na video (přehraj.to nejdřív přes server miniatur bez limitu, jen podezřelé přes stránku; DAFilms přes stránku), nefunkční jen vypíše; samostatně `images` znovu stáhne malé obrázky z větších snímků a s `metadata` doplní režii. Přehraj.to pustí asi 5 dotazů za minutu (importér má rozpočet 5 dotazů za 62 s), stav je v `<data>/import/state.json`, přerušený běh pokračuje. Další podrobnosti v README.
 
 ## Nasazení
 

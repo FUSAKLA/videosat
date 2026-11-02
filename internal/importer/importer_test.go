@@ -3,7 +3,10 @@ package importer
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,6 +15,7 @@ import (
 	"katalog/internal/db"
 	"katalog/internal/importer/prehraj"
 	"katalog/internal/importer/titles"
+	"katalog/internal/importer/tmdb"
 	"katalog/internal/model"
 )
 
@@ -264,4 +268,128 @@ func TestCoverageListsWhatIsMissing(t *testing.T) {
 	title := model.Title{ID: 1, Type: model.TypeSeries, Name: "S", PosterFile: &file, Seasons: []model.Season{{Episodes: []model.Episode{
 		{Number: 1, PosterFile: &file}, {Number: 2}}}}}
 	assert.Equal(t, []string{"preview", "plakáty dílů (1/2)", "preview dílů (0/2)"}, coverageOf(title).Missing)
+}
+
+// directorSink remembers what Fill was given.
+type directorSink struct {
+	fakeSink
+	found map[int64]titles.Title
+}
+
+func (d *directorSink) Fill(_ context.Context, have model.Title, found titles.Title, _ *Images) ([]string, error) {
+	if d.found == nil {
+		d.found = map[int64]titles.Title{}
+	}
+	d.found[have.ID] = found
+	return []string{"director"}, nil
+}
+
+func TestLookUpAllFillsOnlyTheSureDirectorsOfTitlesWithoutOne(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/search/movie" && strings.Contains(r.URL.Query().Get("query"), "moře"):
+			_, _ = w.Write([]byte(`{"results":[{"id":1,"title":"Píseň moře","release_date":"2014-12-10"}]}`))
+		case r.URL.Path == "/movie/1/credits":
+			_, _ = w.Write([]byte(`{"crew":[{"name":"Tomm Moore","job":"Director"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		}
+	}))
+	defer srv.Close()
+	sink := &directorSink{fakeSink: fakeSink{catalog: []model.Title{
+		{ID: 1, Type: model.TypeFilm, Name: "Píseň moře"},
+		{ID: 2, Type: model.TypeFilm, Name: "Má režiséra", Director: ptr("Někdo")},
+		{ID: 3, Type: model.TypeFilm, Name: "Neznámý film"},
+	}}}
+	p, _ := newTestPipeline(t, sink)
+	p.tmdb = tmdb.New("key")
+	p.tmdb.Base, p.tmdb.Pause = srv.URL, 0
+	s := &Service{p: p, log: p.log}
+
+	s.lookUpAll(context.Background())
+
+	require.Len(t, sink.found, 1, "only the title without a director that TMDB knows")
+	assert.Equal(t, "Tomm Moore", sink.found[1].Director)
+	require.NotNil(t, sink.found[1].Year)
+	assert.Equal(t, 2014, *sink.found[1].Year)
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestRescanReportsBrokenLinksAndKeepsTheResultsOfOtherTitles(t *testing.T) {
+	sink := &fakeSink{catalog: []model.Title{
+		{ID: 1, Type: model.TypeFilm, Name: "Film", URL: ptr("https://example.org/ok")},
+		{ID: 2, Type: model.TypeSeries, Name: "Seriál", Seasons: []model.Season{{Number: 1, Episodes: []model.Episode{
+			{ID: 10, Number: 1, URL: "https://example.org/e1"}, {ID: 11, Number: 2, URL: "https://example.org/gone"}}}}},
+	}}
+	p, _ := newTestPipeline(t, sink)
+	dir := t.TempDir()
+	s := &Service{p: p, log: p.log, dir: dir, rescan: loadRescan(filepath.Join(dir, "rescan.json"))}
+	s.linkCheck = func(_ context.Context, _ *http.Client, link string) (bool, string) {
+		return strings.HasSuffix(link, "/gone"), "stránka neexistuje (HTTP 404)"
+	}
+	s.runRescan(context.Background(), RescanOptions{Links: true})
+	st := s.RescanStatus()
+	require.Len(t, st.Broken, 1)
+	assert.Equal(t, BrokenLink{TitleID: 2, Title: "Seriál", Where: "1. řada, díl 2", URL: "https://example.org/gone", Reason: "stránka neexistuje (HTTP 404)"}, st.Broken[0])
+	assert.Equal(t, 3, st.Total)
+	assert.False(t, st.Finished.IsZero())
+
+	// the result survives a restart, and a rescan of another title keeps it
+	s2 := &Service{p: p, log: p.log, dir: dir, rescan: loadRescan(filepath.Join(dir, "rescan.json"))}
+	s2.linkCheck = func(context.Context, *http.Client, string) (bool, string) { return false, "" }
+	require.Len(t, s2.RescanStatus().Broken, 1)
+	s2.runRescan(context.Background(), RescanOptions{TitleIDs: []int64{1}, Links: true})
+	require.Len(t, s2.RescanStatus().Broken, 1, "title 2 was not rescanned")
+	s2.runRescan(context.Background(), RescanOptions{TitleIDs: []int64{2}, Links: true})
+	assert.Empty(t, s2.RescanStatus().Broken, "the link works again")
+}
+
+func TestPausedTitleIsSkippedAndResumedWithoutASecondTask(t *testing.T) {
+	p, state := newTestPipeline(t, &fakeSink{})
+	w := Wanted{Want: prehraj.Want{Name: "Film", Kind: "film"}}
+	require.True(t, p.Enqueue(w))
+	assert.False(t, p.Pause("film:neexistuje"), "an unknown key")
+
+	require.True(t, p.Pause(w.Key()))
+	e, _ := state.Get(w.Key())
+	assert.Equal(t, statusPaused, e.Status)
+	assert.False(t, p.Enqueue(w), "a paused title is not queued by the plain enqueue")
+
+	require.True(t, p.Reprocess(w, false), "trying again resumes it")
+	e, _ = state.Get(w.Key())
+	assert.Equal(t, statusQueued, e.Status)
+	assert.Len(t, p.dafQ, 1, "the task that was in the queue is used, there is no second one")
+
+	require.True(t, p.Pause(w.Key()))
+	<-p.dafQ
+	assert.True(t, p.skipPaused(w), "its turn comes: it is skipped")
+	e, _ = state.Get(w.Key())
+	assert.Equal(t, statusPaused, e.Status)
+	p.Wait()
+	assert.True(t, p.Reprocess(w, false), "and can be tried again after that")
+}
+
+func TestRestartResumesTheQueueButNotWhatFailedOrWasPaused(t *testing.T) {
+	p, state := newTestPipeline(t, &fakeSink{})
+	list := newWantedList(t)
+	ctx := context.Background()
+	for _, n := range []string{"Fronta", "Nenalezeno", "Pozastaveno", "Nové"} {
+		_, err := list.Save(ctx, "", film(n))
+		require.NoError(t, err)
+	}
+	for key, st := range map[string]string{"film:fronta": statusInterrupted, "film:nenalezeno": statusNotFound, "film:pozastaveno": statusPaused} {
+		state.m[key] = &Entry{Key: key, Name: key, Kind: "film", Status: st}
+	}
+	s := &Service{p: p, wanted: list, log: p.log}
+
+	assert.Equal(t, 1, s.resume(false), "only what was in the queue goes back to it")
+	e, _ := state.Get("film:fronta")
+	assert.Equal(t, statusQueued, e.Status)
+	e, _ = state.Get("film:nenalezeno")
+	assert.Equal(t, statusNotFound, e.Status, "a title that was not found is not searched again by every restart")
+	e, _ = state.Get("film:pozastaveno")
+	assert.Equal(t, statusPaused, e.Status)
+
+	assert.Equal(t, 1, s.resume(true), "with autostart also what was never tried (the queued one is not queued twice)")
 }

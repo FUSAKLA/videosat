@@ -4,6 +4,9 @@ dist/
 # lokální data aplikace (databáze, média)
 dev-data/
 
+# místní nastavení s klíči (např. KATALOG_TMDB_KEY), čte ho make run
+.env.local
+
 
 # nastavení agenta a devcontaineru
 .claude/

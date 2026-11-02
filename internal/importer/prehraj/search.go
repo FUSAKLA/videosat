@@ -267,3 +267,34 @@ func (c *Client) Budget() Budget {
 	}
 	return b
 }
+
+// Probe asks for a page and returns the HTTP status (redirects are followed), within the request budget and without the cache.
+// 429 and 503 are retried after a wait; a network failure is an error.
+func (c *Client) Probe(u string) (int, error) {
+	for retry := 0; ; retry++ {
+		c.waitForSlot()
+		if wait := c.Delay - c.now().Sub(c.last); wait > 0 {
+			c.sleep(wait)
+		}
+		c.last = c.now()
+		req, err := http.NewRequest("GET", u, nil)
+		if err != nil {
+			return 0, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) katalog-agent")
+		req.Header.Set("Accept-Language", "cs-CZ,cs;q=0.9,en;q=0.8")
+		resp, err := c.HTTP.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if (resp.StatusCode == 429 || resp.StatusCode == 503) && retry < maxRetries {
+			wait := backoffWait(retry, resp.Header.Get("Retry-After"), c.jitter)
+			c.Logf("prehraj.to: HTTP %d, attempt %d/%d in %v", resp.StatusCode, retry+1, maxRetries, wait.Round(time.Second))
+			c.sleep(wait)
+			continue
+		}
+		return resp.StatusCode, nil
+	}
+}

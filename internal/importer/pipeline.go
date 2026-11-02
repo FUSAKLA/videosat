@@ -13,6 +13,7 @@ import (
 	"katalog/internal/importer/dafilms"
 	"katalog/internal/importer/prehraj"
 	"katalog/internal/importer/titles"
+	"katalog/internal/importer/tmdb"
 )
 
 // Config is the setup of a run.
@@ -51,6 +52,10 @@ type Pipeline struct {
 	sink    Sink
 	catalog *CatalogView
 	ctx     context.Context // set by Start; the work of the stages ends with it
+	tmdb    *tmdb.Client    // nil: the directors are not looked up
+
+	pauseMu sync.Mutex
+	paused  map[string]bool // queued titles taken off the queue: their task is skipped when its turn comes
 
 	dafQ   chan task
 	phQ    chan task
@@ -119,7 +124,56 @@ func (p *Pipeline) Enqueue(w Wanted) bool { return p.enqueue(w, false, false) }
 // It returns false when the title is being worked on.
 func (p *Pipeline) Reprocess(w Wanted, fresh bool) bool { return p.enqueue(w, fresh, true) }
 
+// Pause takes the title off the queue (only a title that waits for its turn can be paused); it returns whether it did.
+func (p *Pipeline) Pause(key string) bool {
+	e, ok := p.state.Get(key)
+	if !ok || e.Status != statusQueued {
+		return false
+	}
+	p.pauseMu.Lock()
+	if p.paused == nil {
+		p.paused = map[string]bool{}
+	}
+	p.paused[key] = true
+	p.pauseMu.Unlock()
+	p.state.Update(key, func(e *Entry) { e.Status, e.Detail = statusPaused, "" })
+	return true
+}
+
+func (p *Pipeline) isPaused(key string) bool {
+	p.pauseMu.Lock()
+	defer p.pauseMu.Unlock()
+	return p.paused[key]
+}
+
+// resume cancels a pause whose task is still in the queue (so no second task is needed); it returns whether there was one.
+func (p *Pipeline) resume(key string) bool {
+	p.pauseMu.Lock()
+	defer p.pauseMu.Unlock()
+	if !p.paused[key] {
+		return false
+	}
+	delete(p.paused, key)
+	p.state.Update(key, func(e *Entry) { e.Status, e.Detail = statusQueued, "" })
+	return true
+}
+
+// skipPaused is called when a task leaves a queue: a paused one is finished as paused instead of being worked on.
+func (p *Pipeline) skipPaused(w Wanted) bool {
+	p.pauseMu.Lock()
+	was := p.paused[w.Key()]
+	delete(p.paused, w.Key())
+	p.pauseMu.Unlock()
+	if was {
+		p.finish(w, statusPaused, "")
+	}
+	return was
+}
+
 func (p *Pipeline) enqueue(w Wanted, fresh, force bool) bool {
+	if p.isPaused(w.Key()) { // its task is still in the queue: only a request to try again resumes it
+		return force && p.resume(w.Key())
+	}
 	if !p.state.Register(w, force) {
 		return false
 	}
@@ -160,7 +214,7 @@ func (p *Pipeline) finish(w Wanted, status, detail string) {
 }
 
 func (p *Pipeline) fail(w Wanted, err error) {
-	p.log.Printf("%s: %v", w.DisplayName(), err)
+	p.log.Errorf("%s: %v", w.DisplayName(), err)
 	p.finish(w, statusError, err.Error())
 }
 
@@ -171,13 +225,13 @@ func (p *Pipeline) index(ctx context.Context) (*dafilms.Index, error) {
 	if p.daf != nil {
 		return p.daf, nil
 	}
-	p.log.Printf("DAFilms: reading the index")
+	p.log.Infof("DAFilms: reading the index")
 	ix, err := p.loadIx(ctx)
 	if err != nil {
 		return nil, err // not remembered, the next title tries again
 	}
 	p.daf = ix
-	p.log.Printf("DAFilms: %d films, %d titles", len(ix.Films), len(ix.Titles))
+	p.log.Infof("DAFilms: %d films, %d titles", len(ix.Films), len(ix.Titles))
 	return ix, nil
 }
 
@@ -191,10 +245,13 @@ func (p *Pipeline) dafilmsStage(ctx context.Context) {
 		case t = <-p.dafQ:
 		}
 		w := t.w
+		if p.skipPaused(w) {
+			continue
+		}
 		p.set(w, statusSearching, "DAFilms")
 		ix, err := p.index(ctx)
 		if err != nil {
-			p.log.Printf("DAFilms: %v", err)
+			p.log.Warnf("DAFilms: %v", err)
 			if w.source() == sourceDAFilms {
 				p.fail(w, err)
 			} else {
@@ -209,6 +266,7 @@ func (p *Pipeline) dafilmsStage(ctx context.Context) {
 		switch {
 		case ok && sameTitle(w, found):
 			found.Tags = uniqueStrings(append(found.Tags, w.Tags...))
+			found.Collection = w.Collection
 			p.set(w, statusFound, "DAFilms")
 			p.jobs <- job{w: w, title: found, source: sourceDAFilms}
 		case w.source() == sourceDAFilms:
@@ -235,7 +293,7 @@ func sameTitle(w Wanted, t titles.Title) bool {
 func (p *Pipeline) prehrajStage(ctx context.Context) {
 	robots := p.ph.CheckRobots()
 	if robots != nil {
-		p.log.Printf("prehraj.to: %v", robots)
+		p.log.Errorf("prehraj.to: %v", robots)
 	}
 	for {
 		var t task
@@ -249,6 +307,9 @@ func (p *Pipeline) prehrajStage(ctx context.Context) {
 			case t = <-p.phQ:
 			}
 		}
+		if p.skipPaused(t.w) {
+			continue
+		}
 		if robots != nil {
 			p.fail(t.w, robots)
 			continue
@@ -260,7 +321,7 @@ func (p *Pipeline) prehrajStage(ctx context.Context) {
 func (p *Pipeline) searchPrehraj(t task) {
 	w := t.w
 	p.set(w, statusSearching, "prehraj.to")
-	p.log.Printf("prehraj.to: searching %s %q", w.Kind, w.DisplayName())
+	p.log.Infof("prehraj.to: searching %s %q", w.Kind, w.DisplayName())
 	p.ph.Refresh = t.fresh
 	defer func() { p.ph.Refresh = false }()
 	var f *prehraj.Found
@@ -271,7 +332,7 @@ func (p *Pipeline) searchPrehraj(t task) {
 		f, err = prehraj.Film(p.ph, w.Want)
 	}
 	if err != nil {
-		p.log.Printf("%s: %v", w.DisplayName(), err)
+		p.log.Warnf("%s: %v", w.DisplayName(), err)
 		p.finish(w, statusNotFound, err.Error())
 		return
 	}
@@ -293,6 +354,7 @@ func (p *Pipeline) importJob(j job) {
 		_ = os.MkdirAll(filepath.Join(p.cfg.Dir, "reports"), 0o755)
 		_ = os.WriteFile(filepath.Join(p.cfg.Dir, "reports", slug+".md"), []byte(j.report), 0o644)
 	}
+	p.lookupDirector(w, &j.title)
 	notes := p.fetchImages(j)
 	if j.title.Meta != nil {
 		notes = append(notes, j.title.Meta.Review...)
@@ -358,7 +420,7 @@ func (noUploads) Upload(context.Context, string, string) (string, error) {
 func (p *Pipeline) finishImport(j job, status string, id int64, episodes int, notes []string, msg string) {
 	detail := strings.Join(append([]string{msg}, notes...), "; ")
 	p.state.Update(j.w.Key(), func(e *Entry) { e.TitleID, e.Episodes = id, episodes })
-	p.log.Printf("%s: %s (%s, %d episodes)", j.w.DisplayName(), msg, j.source, episodes)
+	p.log.Infof("%s: %s (%s, %d episodes)", j.w.DisplayName(), msg, j.source, episodes)
 	p.finish(j.w, status, detail)
 }
 

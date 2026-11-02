@@ -12,7 +12,7 @@ Návrh je v [DESIGN.md](DESIGN.md), důvody rozhodnutí v [DECISIONS.md](DECISIO
 Potřeba: Go (viz `go.mod`), bez CGO.
 
 ```bash
-make run       # server na http://localhost:8080
+make run       # server na http://localhost:8080 (klíč k TMDB: řádek KATALOG_TMDB_KEY=... v souboru .env.local, ten je v .gitignore)
 make test      # go vet, gofmt, go test
 ```
 
@@ -36,6 +36,7 @@ make test      # go vet, gofmt, go test
 | `KATALOG_MAX_BACKGROUND_BYTES` / `_PX` | 2 MB / 1920 | pozadí katalogu (výsledná velikost) |
 | `KATALOG_MAX_BACKGROUND_UPLOAD_BYTES` | 20 MB | největší nahrávaný soubor pozadí; server ho zmenší na limity výše |
 | `KATALOG_IMPORT` | `true` | zapne import titulů (seznam „co chceme“, hledání na DAFilms a přehraj.to, doplnění katalogu); data v `<data>/import/` |
+| `KATALOG_TMDB_KEY` | (prázdné) | klíč k themoviedb.org (API klíč nebo read access token); importér pak doplňuje režii a v administraci Tituly je v menu „…“ akce „Aktualizovat metadata“ |
 | `KATALOG_IMPORT_AUTOSTART` | `false` | po startu serveru rovnou zpracuje nehotové položky seznamu (jinak jen na požádání z administrace nebo API) |
 
 Bez PINu a tokenu se server nespustí. Příkazy: `katalog serve | backup <soubor> | version`.
@@ -110,7 +111,7 @@ deploy/            systemd, nasazení (deploy.sh), kouřový test (smoke.sh)
 
 ## Import titulů
 
-Administrace má stránku **Import** (`/admin/importer`): seznam toho, co chceme mít v katalogu (film nebo seriál, další názvy, rok, štítky, dabing, …). Server každou položku najde na DAFilms (sekce Junior) a pak na přehraj.to, stáhne obrázky, ze snímků záznamu složí GIF náhled a doplní katalog. Stránka ukazuje frontu a u každé položky, co v katalogu už je a co chybí (plakát, preview, délka, díly), a umí vybrané položky zpracovat znovu. Seznam se dá plnit i přes API:
+Administrace má stránku **Fronta** (`/admin/importer`): seznam toho, co chceme mít v katalogu (film nebo seriál, další názvy, rok, štítky, dabing, …). Server každou položku najde na DAFilms (sekce Junior) a pak na přehraj.to, stáhne obrázky, ze snímků záznamu složí GIF náhled a doplní katalog. Kolekce se spravují v seznamu **Tituly**: zaškrtni tituly a „Přidat vybrané do kolekce“; kolekce je v řádku fialový odznak s ×, kterým titul z kolekce vyřadíš. Titul může být ve více kolekcích. Přidávání a úprava položek je na samostatné záložce **Přidat** (`/admin/importer/add`): jedno textové pole (seriál označ na konci „(seriál)“) a rozbalovací „Rozšířené“ s podrobným nastavením a YAML. Stránka Import ukazuje frontu a u každé položky, co v katalogu už je a co chybí (plakát, preview, délka, díly), a umí vybrané položky zpracovat znovu. Seznam se dá plnit i přes API:
 
 ```bash
 kat -X POST -H 'Content-Type: application/json' "$KATALOG_URL/api/v1/wanted" \
@@ -118,5 +119,7 @@ kat -X POST -H 'Content-Type: application/json' "$KATALOG_URL/api/v1/wanted" \
 kat -X POST "$KATALOG_URL/api/v1/wanted/process"      # zařadí všechno nehotové; hledá se na pozadí
 kat "$KATALOG_URL/api/v1/wanted"                       # stav a to, co chybí
 ```
+
+**Aktualizace vybraných titulů:** v seznamu **Tituly** zaškrtni tituly a v menu „…“ vyber akci (i ve formuláři jednoho titulu): „Zkontrolovat odkazy“ (nefunkční jen vypíše, nic nemaže), „Aktualizovat obrázky“ (znovu stáhne malé obrázky a náhledy z větších snímků a s `KATALOG_TMDB_KEY` nahradí malý plakát titulu ostrým z TMDB) nebo „Aktualizovat metadata“ (doplní chybějící režii z TMDB). Akce jsou oddělené a nic se neděje automaticky. API: `POST /api/v1/rescan` (`links`, `images`, `metadata`), `GET /api/v1/rescan`.
 
 Přehraj.to pustí jen asi 5 dotazů za minutu, import to dodržuje, takže dlouhé seznamy trvají hodiny. Průběh se ukládá (`<data>/import/state.json`), po restartu serveru se pokračuje a už stažené stránky se berou z cache.

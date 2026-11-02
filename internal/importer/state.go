@@ -19,6 +19,7 @@ const (
 	statusUploading   = "uploading"   // images are being fetched and the title is being sent
 	statusDone        = "done"        // in the catalog
 	statusDuplicate   = "duplicate"   // the catalog already had it
+	statusPaused      = "paused"      // taken off the queue by hand; it waits until it is tried again
 	statusInterrupted = "interrupted" // the tool stopped while it was being worked on; it is retried
 	statusNotFound    = "not_found"
 	statusError       = "error"
@@ -90,7 +91,7 @@ func (s *State) Register(w Wanted, force bool) (todo bool) {
 		s.listed[e.Key] = true
 		s.ord = append(s.ord, e.Key)
 	}
-	if (e.finished() && !force) || e.inFlight() {
+	if (e.finished() && !force) || (e.Status == statusPaused && !force) || e.inFlight() {
 		return false
 	}
 	e.Status, e.Detail, e.Updated = statusQueued, "", time.Now()

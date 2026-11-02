@@ -5,16 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color/palette"
 	"image/draw"
 	"image/gif"
 	"image/jpeg"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -39,6 +41,14 @@ func frameURLs(first string, n int) []string {
 	return urls
 }
 
+// largeThumbURL is the address of the large first snapshot (.../index/1.jpg, 428x240 instead of 214x120).
+func largeThumbURL(first string) string {
+	if m := reFrameURL.FindStringSubmatch(first); m != nil {
+		return m[1] + "index/1.jpg"
+	}
+	return ""
+}
+
 // buildGIF joins the JPEG snapshots into a looping GIF; undecodable frames are skipped.
 func buildGIF(frames [][]byte) ([]byte, error) {
 	anim := &gif.GIF{}
@@ -47,7 +57,7 @@ func buildGIF(frames [][]byte) ([]byte, error) {
 		if err != nil {
 			continue
 		}
-		pal := image.NewPaletted(img.Bounds(), palette.Plan9)
+		pal := image.NewPaletted(img.Bounds(), adaptivePalette(img, 256)) // every frame has its own palette
 		draw.FloydSteinberg.Draw(pal, img.Bounds(), img, img.Bounds().Min)
 		anim.Image = append(anim.Image, pal)
 		anim.Delay = append(anim.Delay, previewFrameCS)
@@ -135,7 +145,17 @@ func downloadPoster(out string, r Result) error {
 	if _, err := os.Stat(dst); err == nil {
 		return nil
 	}
-	b, err := fetchFrame(&http.Client{Timeout: 30 * time.Second}, r.Thumb)
+	h := &http.Client{Timeout: 30 * time.Second}
+	var b []byte
+	var err error
+	for _, u := range []string{largeThumbURL(r.Thumb), r.Thumb} { // the large one is twice as big (428x240), not every recording has it
+		if u == "" {
+			continue
+		}
+		if b, err = fetchFrame(h, u); err == nil && b != nil {
+			break
+		}
+	}
 	if err != nil || b == nil {
 		return fmt.Errorf("snapshot %s: %v", r.Thumb, err)
 	}
@@ -147,3 +167,22 @@ func downloadPoster(out string, r Result) error {
 
 // Slug turns a name into a file name part.
 func Slug(s string) string { return slug(s) }
+
+var reHash = regexp.MustCompile(`^[0-9a-f]{10,}$`)
+
+// ThumbURL returns the address of the first snapshot of a recording from the link to its page (.../<name>/<hash>): the
+// thumbnail host keeps the snapshots in directories made of the first six characters of the hash. Empty: not a prehraj.to link.
+func ThumbURL(pageURL string) string {
+	u, err := url.Parse(pageURL)
+	if err != nil {
+		return ""
+	}
+	if h := strings.ToLower(u.Hostname()); h != "prehraj.to" && !strings.HasSuffix(h, ".prehraj.to") {
+		return ""
+	}
+	hash := path.Base(strings.TrimRight(u.Path, "/"))
+	if !reHash.MatchString(hash) {
+		return ""
+	}
+	return "https://thumb.prehrajto.cz/" + strings.Join(strings.Split(hash[:6], ""), "/") + "/" + hash + "/1.jpg"
+}

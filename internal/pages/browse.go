@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,18 +13,20 @@ import (
 	"golang.org/x/text/language"
 
 	"katalog/internal/catalog"
+	"katalog/internal/db"
 	"katalog/internal/model"
 )
 
 // state is the catalog state in the URL: type, dur, tag (repeatable), lang, page.
 type state struct {
 	Type, Dur, Lang, Q, View string
+	Collection               string // only the titles of this collection
 	Tags                     []string
 	Page                     int
 }
 
 func parseState(v url.Values) state {
-	st := state{Type: v.Get("type"), Dur: v.Get("dur"), Lang: v.Get("lang"), Q: cleanQuery(v.Get("q")), View: parseView(v.Get("view")), Page: 1}
+	st := state{Type: v.Get("type"), Dur: v.Get("dur"), Lang: v.Get("lang"), Q: cleanQuery(v.Get("q")), Collection: cleanQuery(v.Get("collection")), View: parseView(v.Get("view")), Page: 1}
 	switch st.Type {
 	case model.TypeFilm, model.TypeSeries, model.TypeVideo:
 	default:
@@ -93,6 +96,9 @@ func (s state) values(withPage bool) url.Values {
 	if s.Q != "" {
 		v.Set("q", s.Q)
 	}
+	if s.Collection != "" {
+		v.Set("collection", s.Collection)
+	}
 	if s.View != "" {
 		v.Set("view", s.View)
 	}
@@ -103,11 +109,11 @@ func (s state) values(withPage bool) url.Values {
 }
 
 func (s state) query() catalog.Query {
-	return catalog.Query{Type: s.Type, Dur: s.Dur, Lang: s.Lang, Tags: s.Tags, Q: s.Q, Sort: "name"}
+	return catalog.Query{Type: s.Type, Dur: s.Dur, Lang: s.Lang, Tags: s.Tags, Q: s.Q, Collection: s.Collection, Sort: "name", PinnedFirst: true}
 }
 
 func (s state) filtered() bool {
-	return s.Type != "" || s.Dur != "" || s.Lang != "" || s.Q != "" || len(s.Tags) > 0
+	return s.Type != "" || s.Dur != "" || s.Lang != "" || s.Q != "" || s.Collection != "" || len(s.Tags) > 0
 }
 
 func (s state) href() string { return catalogHref(s.values(true)) }
@@ -133,6 +139,7 @@ type tileView struct {
 	Poster, Preview               string
 	Meta, Color                   string
 	Badge                         *Badge
+	Pinned                        bool
 }
 
 // searchData is the search field shared by the pages (the form submits to the catalog).
@@ -146,6 +153,8 @@ type catalogPageData struct {
 	common
 	searchData
 	Count       string
+	Collection  string // the open collection (its name is the heading)
+	CollBack    string // link out of the collection
 	TagChips    []Btn
 	MoreTags    Btn
 	HasMoreTags bool
@@ -178,7 +187,11 @@ func (p *Pages) catalogPage(w http.ResponseWriter, r *http.Request) {
 	snap := p.Catalog.Snapshot()
 	items := snap.List(st.query())
 	hits := snap.EpisodeHits(st.query()) // only when searching, always after the titles
-	total := len(items) + len(hits)
+	rows := singleRows(items)
+	if st.Q == "" && st.Collection == "" { // the titles of a collection are one tile; searching and an open collection show them one by one
+		rows = groupRows(items)
+	}
+	total := len(rows) + len(hits)
 	c := p.common("Katalog")
 	perPage := c.perPage(GridCols * GridRows)
 	if st.View == viewList {
@@ -208,6 +221,12 @@ func (p *Pages) catalogPage(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Q = st.Q
 	d.Count = itemsLabel(total)
+	if st.Collection != "" {
+		d.Collection, d.CollBack = st.Collection, st.with(func(s *state) { s.Collection, s.Page = "", 1 }).href()
+		if len(items) > 0 {
+			d.Collection = items[0].CollectionNamed(st.Collection)
+		}
+	}
 	d.TagChips, d.HasMoreTags = p.tagChips(st, snap)
 	d.MoreTags = Btn{Label: "Další ▸", Class: "filter", Href: pickHref("tag")}
 	if st.Q != "" {
@@ -224,10 +243,13 @@ func (p *Pages) catalogPage(w http.ResponseWriter, r *http.Request) {
 	from2 := st.values(true).Encode()
 	for i := from; i < to; i++ {
 		var t tileView
-		if i < len(items) {
-			t = p.tile(items[i], st.Dur, st.View, from2)
-		} else {
-			t = episodeTile(hits[i-len(items)])
+		switch {
+		case i >= len(rows):
+			t = episodeTile(hits[i-len(rows)])
+		case rows[i].coll != "":
+			t = collectionTile(rows[i], st)
+		default:
+			t = p.tile(rows[i].it, st.Dur, st.View, from2)
 		}
 		if t.Preview != "" {
 			d.addScript("/js/preview.js")
@@ -258,9 +280,29 @@ func titleSource(it *catalog.Item) string {
 }
 
 // episodeTile is the tile of an episode found by a search; it goes straight to playing.
+// playHref is the link that remembers the episode as played and then goes to the original site.
+func playHref(episodeID int64) string { return "/play?e=" + strconv.FormatInt(episodeID, 10) }
+
+// playPage records the episode as the last played of its series and redirects to the original site.
+func (p *Pages) playPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.URL.Query().Get("e"), 10, 64)
+	_, ep := p.Catalog.Snapshot().Episode(id)
+	if ep == nil {
+		p.render(w, http.StatusNotFound, "title_missing.html", titlePageData{common: p.common("Katalog"), Back: "/"})
+		return
+	}
+	if err := p.Store.MarkPlayed(r.Context(), id); err != nil {
+		p.Log.Warn("mark played", "episode", id, "error", err) // playing matters more than the mark
+	} else if err := p.Reload(r.Context()); err != nil {
+		p.Log.Warn("reload after play", "error", err)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, ep.URL, http.StatusFound)
+}
+
 func episodeTile(h catalog.EpisodeHit) tileView {
 	v := tileView{
-		External: true, Strip: "Díl", Src: sourceOf(model.SourceOf(h.Episode.URL)), Name: h.Name, Detail: h.Episode.URL, Color: colorClass(h.Name),
+		External: true, Strip: "Díl", Src: sourceOf(model.SourceOf(h.Episode.URL)), Name: h.Name, Detail: playHref(h.Episode.ID), Color: colorClass(h.Name),
 		Meta: joinParts("Díl · "+h.Item.Name, runtimeLabel(h.Episode.RuntimeMin)),
 	}
 	switch {
@@ -275,12 +317,13 @@ func episodeTile(h catalog.EpisodeHit) tileView {
 	return v
 }
 
-const maxTagChips = 5
+// maxTagChips is generous: the CSS hides the chips that do not fit on one row.
+const maxTagChips = 30
 
 // tagChips are the most frequent tags as toggle chips (AND); selected ones are always shown.
 func (p *Pages) tagChips(st state, snap *catalog.Snapshot) ([]Btn, bool) {
 	// Stable set and order: the most frequent tags in the whole catalog (not by the current filter), sorted by
-	// name so that the chips do not shift after a click. A tag without results is only dimmed.
+	// count so that the chips do not shift after a click. A tag without results is only dimmed.
 	all := snap.Facets(catalog.Query{}).Tags
 	slices.SortFunc(all, func(a, b catalog.Facet) int {
 		if a.Count != b.Count {
@@ -301,15 +344,6 @@ func (p *Pages) tagChips(st state, snap *catalog.Snapshot) ([]Btn, bool) {
 		}
 	}
 	head := names[:min(len(names), maxTagChips)]
-	slices.SortFunc(head, func(a, b string) int {
-		if czLess(a, b) {
-			return -1
-		} else if czLess(b, a) {
-			return 1
-		}
-		return 0
-	})
-	names = append(head, names[len(head):]...)
 
 	counts := map[string]int{}
 	for _, f := range snap.Facets(st.query()).Tags {
@@ -332,7 +366,7 @@ func (p *Pages) tagChips(st state, snap *catalog.Snapshot) ([]Btn, bool) {
 
 func (p *Pages) tile(it *catalog.Item, dur, view, from string) tileView {
 	v := tileView{
-		Name: it.Name, Color: colorClass(it.Name), Badge: csfdBadge(it.CsfdPercent),
+		Name: it.Name, Color: colorClass(it.Name), Badge: csfdBadge(it.CsfdPercent), Pinned: it.Pinned,
 		Detail: "/title.html?" + titleValues(it.ID, "", dur, 0, from, view).Encode(),
 		Meta:   tileMeta(it),
 	}
@@ -524,6 +558,7 @@ type episodeView struct {
 	Name, Meta, URL, Poster, Preview, Color string
 	No                                      int
 	Src                                     Src
+	Last                                    bool // the episode played last
 }
 
 type titlePageData struct {
@@ -542,6 +577,9 @@ type titlePageData struct {
 	CsfdURL     string
 	Description string
 	TagsLine    string
+	ID          int64
+	Pinned      bool
+	Here        string // this page (where the pin button returns to)
 	// series
 	Seasons     []Btn
 	NextSeasons Btn
@@ -554,6 +592,28 @@ type titlePageData struct {
 	Pager       Pager
 	NoSeasons   bool
 	NoEpisodes  bool
+}
+
+// pinPage pins or unpins a title from its detail and returns to the page it was sent from.
+func (p *Pages) pinPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
+	if err := p.Store.SetPinned(r.Context(), id, r.PostFormValue("pinned") == "1"); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			p.render(w, http.StatusNotFound, "title_missing.html", titlePageData{common: p.common("Katalog"), Back: "/"})
+			return
+		}
+		p.Log.Error("pin", "title", id, "error", err)
+		http.Error(w, "Interní chyba serveru.", http.StatusInternalServerError)
+		return
+	}
+	if err := p.Reload(r.Context()); err != nil {
+		p.Log.Warn("reload after pin", "error", err)
+	}
+	back := r.PostFormValue("back")
+	if !strings.HasPrefix(back, "/title.html?") { // only back to a detail, never anywhere else
+		back = "/title.html?id=" + strconv.FormatInt(id, 10)
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
 func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
@@ -571,6 +631,7 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Title = it.Name + " – Katalog"
 	d.Name, d.Color = it.Name, colorClass(it.Name)
+	d.ID, d.Pinned, d.Here = it.ID, it.Pinned, r.URL.RequestURI()
 	if it.PosterFile != nil {
 		d.Poster = "/media/" + *it.PosterFile
 	}
@@ -595,7 +656,7 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if it.Type != model.TypeSeries {
-		d.Line = joinParts(year, runtimeLabel(it.RuntimeMin), ageLabel(it.AgeMin), lang)
+		d.Line = joinParts(year, runtimeLabel(it.RuntimeMin), ageLabel(it.AgeMin), lang, directorLabel(it))
 		var subs []string
 		for _, l := range it.SubtitleLangs {
 			subs = append(subs, langAdj(l))
@@ -614,7 +675,7 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	d.Line = joinParts(year, seasonsLabel(it.SeasonCount), episodesLabel(it.EpisodeCount), strings.Join(it.Tags, ", "), ageLabel(it.AgeMin), lang)
+	d.Line = joinParts(year, seasonsLabel(it.SeasonCount), episodesLabel(it.EpisodeCount), strings.Join(it.Tags, ", "), ageLabel(it.AgeMin), lang, directorLabel(it))
 	if len(it.Seasons) == 0 {
 		d.NoSeasons = true
 		p.render(w, http.StatusOK, "title_series.html", d)
@@ -659,6 +720,7 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 	d.addScript("/js/marquee.js")
 	band, _ := model.ParseBand(dur)
 	var eps []episodeView
+	lastAt := -1
 	for si, se := range it.Seasons {
 		if curIdx >= 0 && si != curIdx {
 			continue
@@ -673,7 +735,7 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 					name = n
 				}
 			}
-			ev := episodeView{No: e.Number, Name: name, URL: e.URL, Color: colorClass(name), Src: sourceOf(model.SourceOf(e.URL)),
+			ev := episodeView{No: e.Number, Name: name, URL: playHref(e.ID), Last: it.LastEpisodeID != nil && *it.LastEpisodeID == e.ID, Color: colorClass(name), Src: sourceOf(model.SourceOf(e.URL)),
 				Meta: joinParts(strconv.Itoa(se.Number)+". řada", "díl "+strconv.Itoa(e.Number), runtimeLabel(e.RuntimeMin))}
 			switch { // the episode's own image, otherwise the series image
 			case e.PosterFile != nil:
@@ -685,6 +747,9 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 				ev.Preview = "/media/" + *e.PreviewFile
 				d.addScript("/js/preview.js")
 			}
+			if ev.Last {
+				lastAt = len(eps)
+			}
 			eps = append(eps, ev)
 		}
 	}
@@ -695,6 +760,9 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 		d.GridClass = "rows-" + strconv.Itoa(EpisodeListRows)
 	}
 	pg, _ := strconv.Atoi(q.Get("page"))
+	if q.Get("page") == "" && lastAt >= 0 { // opening the series: the page with the episode played last
+		pg = lastAt/perPage + 1
+	}
 	page, pages, f, t := paginate(len(eps), perPage, pg)
 	d.Episodes, d.NoEpisodes = eps[f:t], len(eps) == 0
 	d.Pager = newPager(page, pages, func(n int) string { return href(curSeason, n, dur, view) }).withOff(d.scroll())
@@ -714,4 +782,63 @@ func trimSeriesName(series, episode string) string {
 		return episode // the series name is only the start of a longer word
 	}
 	return strings.Trim(string(rest), " -–—:.,")
+}
+
+// catalogRow is a row of the catalog: one title, or all the titles of a collection (coll is the collection name).
+type catalogRow struct {
+	it      *catalog.Item
+	coll    string
+	members []*catalog.Item
+}
+
+func singleRows(items []*catalog.Item) []catalogRow {
+	rows := make([]catalogRow, len(items))
+	for i, it := range items {
+		rows[i] = catalogRow{it: it}
+	}
+	return rows
+}
+
+// groupRows replaces the titles of a collection with one row at the place of the first of them.
+func groupRows(items []*catalog.Item) []catalogRow {
+	var rows []catalogRow
+	at := map[string]int{}
+	for _, it := range items {
+		names := it.CollectionNames()
+		if len(names) == 0 {
+			rows = append(rows, catalogRow{it: it})
+		}
+		for _, name := range names { // a title in several collections is a member of each
+			key := model.Fold(name)
+			if i, ok := at[key]; ok {
+				rows[i].members = append(rows[i].members, it)
+				continue
+			}
+			at[key] = len(rows)
+			rows = append(rows, catalogRow{it: it, coll: name, members: []*catalog.Item{it}})
+		}
+	}
+	return rows
+}
+
+// collectionTile is the tile of a collection: it opens the catalog limited to it.
+func collectionTile(r catalogRow, st state) tileView {
+	v := tileView{
+		Name: r.coll, Color: colorClass(r.coll), Strip: "Kolekce", Meta: itemsLabel(len(r.members)),
+		Detail: st.with(func(s *state) { s.Collection, s.Page = r.coll, 1 }).href(),
+	}
+	for _, it := range r.members {
+		if it.PosterFile != nil {
+			v.Poster = "/media/" + *it.PosterFile
+			break
+		}
+	}
+	return v
+}
+
+func directorLabel(it *catalog.Item) string {
+	if it.Director == nil || strings.TrimSpace(*it.Director) == "" {
+		return ""
+	}
+	return "Režie: " + strings.TrimSpace(*it.Director)
 }

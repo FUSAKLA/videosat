@@ -109,6 +109,8 @@ func (in *TitleInput) Normalize() {
 	}
 	in.URL = trimPtr(in.URL)
 	in.CsfdURL = trimPtr(in.CsfdURL)
+	in.Collections = normList(in.Collections, func(s string) string { return strings.Join(strings.Fields(s), " ") })
+	in.Director = trimPtr(in.Director)
 	in.PosterFile = trimPtr(in.PosterFile)
 	in.PreviewFile = trimPtr(in.PreviewFile)
 	in.Tags = normList(in.Tags, NormalizeTag)
@@ -172,6 +174,14 @@ func (in *TitleInput) Validate() FieldErrors {
 	}
 	if !inRange(in.CsfdPercent, 0, 100) {
 		fe["csfd_percent"] = "musí být 0–100"
+	}
+	if in.Director != nil && len([]rune(*in.Director)) > 200 {
+		fe["director"] = "nejvýše 200 znaků"
+	}
+	for _, c := range in.Collections {
+		if len([]rune(c)) > 100 {
+			fe["collections"] = "každá kolekce nejvýše 100 znaků"
+		}
 	}
 	if in.CsfdURL != nil && !validURL(*in.CsfdURL) {
 		fe["csfd_url"] = "musí být adresa http nebo https"

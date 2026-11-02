@@ -21,6 +21,7 @@ type titleSummary struct {
 	PreviewURL   *string  `json:"preview_url"`
 	PlayURL      *string  `json:"play_url"` // film/video; a series uses /titles/{id}/random-episode
 	Tags         []string `json:"tags"`
+	Pinned       bool     `json:"pinned"`
 }
 
 type episodeDTO struct {
@@ -52,6 +53,9 @@ type titleDetail struct {
 	CsfdURL       *string     `json:"csfd_url"`
 	PosterFile    *string     `json:"poster_file"`
 	PreviewFile   *string     `json:"preview_file"`
+	Collections   []string    `json:"collections"`
+	Director      *string     `json:"director"`
+	LastEpisodeID *int64      `json:"last_episode_id"`
 	Seasons       []seasonDTO `json:"seasons"`
 }
 
@@ -68,7 +72,7 @@ func summaryOf(it *catalog.Item) titleSummary {
 		ID: it.ID, Type: it.Type, Name: it.Name, Year: it.Year, AgeMin: it.AgeMin, AudioLang: it.AudioLang,
 		IsDubbed: it.IsDubbed, CsfdPercent: it.CsfdPercent, RuntimeMin: it.RuntimeMin,
 		SeasonCount: it.SeasonCount, EpisodeCount: it.EpisodeCount,
-		PosterURL: mediaURL(it.PosterFile), PreviewURL: mediaURL(it.PreviewFile), PlayURL: it.PlayURL, Tags: it.Tags,
+		PosterURL: mediaURL(it.PosterFile), PreviewURL: mediaURL(it.PreviewFile), PlayURL: it.PlayURL, Tags: it.Tags, Pinned: it.Pinned,
 	}
 }
 
@@ -89,10 +93,17 @@ func detailOf(it *catalog.Item) titleDetail {
 	d := titleDetail{
 		titleSummary: summaryOf(it), OriginalName: it.OriginalName, Description: it.Description,
 		SubtitleLangs: it.SubtitleLangs, URL: it.URL, Source: it.Source, CsfdURL: it.CsfdURL,
-		PosterFile: it.PosterFile, PreviewFile: it.PreviewFile, Seasons: make([]seasonDTO, len(it.Seasons)),
+		PosterFile: it.PosterFile, PreviewFile: it.PreviewFile, Collections: nonNil(it.Collections), Director: it.Director, LastEpisodeID: it.LastEpisodeID, Seasons: make([]seasonDTO, len(it.Seasons)),
 	}
 	for i, s := range it.Seasons {
 		d.Seasons[i] = seasonOf(s)
 	}
 	return d
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }

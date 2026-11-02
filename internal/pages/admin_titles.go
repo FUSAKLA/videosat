@@ -2,7 +2,9 @@ package pages
 
 import (
 	"errors"
+	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,6 +19,7 @@ type titleRow struct {
 	Name   string
 	Type   string
 	Tags   []string
+	Colls  []string // the collections of the title (without the automatic ones)
 	Info   string
 	Poster string
 }
@@ -25,13 +28,20 @@ type titlesPageData struct {
 	adminBase
 	Q, Type string
 	Rows    []titleRow
+	// CanRescan: the importer runs, so the links can be checked; CanDirectors: a TMDB key is set
+	CanRescan, CanDirectors bool
+	HasVideos               bool   // the type filter offers videos only when there are some
+	Back                    string // the query of this page, to come back to after a bulk action
 }
 
 func (p *Pages) titlesList(w http.ResponseWriter, r *http.Request, sid string) {
 	q := r.URL.Query()
-	d := titlesPageData{adminBase: p.base(r, sid, "Tituly", "titles"), Q: strings.TrimSpace(q.Get("q")), Type: q.Get("type")}
+	d := titlesPageData{adminBase: p.base(r, sid, "Tituly", "titles"), Q: strings.TrimSpace(q.Get("q")), Type: q.Get("type"), CanRescan: p.Importer != nil}
+	d.CanDirectors = d.CanRescan && p.Importer.CanLookupDirectors()
+	d.HasVideos = slices.ContainsFunc(p.Catalog.Snapshot().List(catalog.Query{Type: model.TypeVideo}), func(*catalog.Item) bool { return true })
+	d.Back = "?" + r.URL.RawQuery
 	for _, it := range p.Catalog.Snapshot().List(catalog.Query{Q: d.Q, Type: d.Type, Sort: "name"}) {
-		row := titleRow{ID: it.ID, Name: it.Name, Type: typeLabel(it.Type), Tags: it.Tags}
+		row := titleRow{ID: it.ID, Name: it.Name, Type: typeLabel(it.Type), Tags: it.Tags, Colls: it.Collections}
 		if it.Type == model.TypeSeries {
 			row.Info = seasonsLabel(it.SeasonCount) + ", " + episodesLabel(it.EpisodeCount)
 		} else {
@@ -50,8 +60,10 @@ type titleForm struct {
 	Type, Name, OriginalName, Description, Year, AgeMin string
 	AudioLang, URL, RuntimeMin, CsfdPercent, CsfdURL    string
 	IsDubbed                                            bool
+	Pinned                                              bool
 	SubtitleLangs, Tags                                 string
 	PosterFile, PreviewFile                             string
+	Collection, Director                                string
 }
 
 type mediaChoice struct {
@@ -78,32 +90,80 @@ type episodeRow struct {
 
 type titleEditData struct {
 	adminBase
-	ID       int64 // 0 = a new title
-	IsSeries bool
-	Form     titleForm
-	Fields   map[string]string
-	DupHref  string
-	General  string
-	Source   string
-	Posters  []mediaChoice
-	Previews []mediaChoice
-	Seasons  []seasonView
-	Limits   map[string]string
-	Types    []Btn
+	ID int64 // 0 = a new title
+	// CanRescan: the importer runs; CanDirectors: a TMDB key is set (the metadata can be updated)
+	CanRescan, CanDirectors bool
+	IsSeries                bool
+	Form                    titleForm
+	Fields                  map[string]string
+	DupHref                 string
+	General                 string
+	Source                  string
+	Posters                 []mediaChoice // the images of this title (its own and those of its episodes)
+	Previews                []mediaChoice
+	MorePosters             []mediaChoice // all the other images of the library (collapsed)
+	MorePreviews            []mediaChoice
+	Seasons                 []seasonView
+	Limits                  map[string]string
+	Collections             []string // the existing collections (suggestions)
+	Types                   []Btn
 }
 
-func (p *Pages) mediaChoices(r *http.Request, kind, selected string) ([]mediaChoice, error) {
-	all, err := p.Store.ListMedia(r.Context())
-	if err != nil {
-		return nil, err
-	}
-	var out []mediaChoice
-	for _, m := range all {
-		if m.Kind == kind {
-			out = append(out, mediaChoice{File: m.File, URL: "/media/" + m.File, Selected: m.File == selected})
+// titleMediaFiles are the images of a title of the given kind: its own and those of its episodes, the chosen one first.
+func (p *Pages) titleMediaFiles(id int64, kind, selected string) []string {
+	var files []string
+	add := func(f *string) {
+		if f != nil && *f != "" && !slices.Contains(files, *f) {
+			files = append(files, *f)
 		}
 	}
-	return out, nil
+	if selected != "" {
+		add(&selected)
+	}
+	if it := p.Catalog.Snapshot().Get(id); it != nil {
+		if kind == model.KindPoster {
+			add(it.PosterFile)
+		} else {
+			add(it.PreviewFile)
+		}
+		for _, se := range it.Seasons {
+			for _, e := range se.Episodes {
+				if kind == model.KindPoster {
+					add(e.PosterFile)
+				} else {
+					add(e.PreviewFile)
+				}
+			}
+		}
+	}
+	return files
+}
+
+// mediaChoices splits the images of the library: the ones of this title (offered first) and all the others.
+func (p *Pages) mediaChoices(r *http.Request, id int64, kind, selected string) (mine, more []mediaChoice, err error) {
+	all, err := p.Store.ListMedia(r.Context())
+	if err != nil {
+		return nil, nil, err
+	}
+	own := p.titleMediaFiles(id, kind, selected)
+	byFile := map[string]mediaChoice{}
+	for _, m := range all {
+		if m.Kind == kind {
+			byFile[m.File] = mediaChoice{File: m.File, URL: "/media/" + m.File, Selected: m.File == selected}
+		}
+	}
+	for _, f := range own {
+		if c, ok := byFile[f]; ok {
+			mine = append(mine, c)
+			delete(byFile, f)
+		}
+	}
+	for _, m := range all { // the library in its order
+		if c, ok := byFile[m.File]; ok && m.Kind == kind {
+			more = append(more, c)
+		}
+	}
+	return mine, more, nil
 }
 
 func (p *Pages) limitHints() map[string]string {
@@ -116,19 +176,25 @@ func (p *Pages) limitHints() map[string]string {
 }
 
 func kb(n int64) string {
+	if n >= 1<<30 {
+		return strconv.FormatFloat(math.Round(float64(n)/(1<<30)*10)/10, 'f', -1, 64) + " GB"
+	}
 	if n >= 1<<20 {
-		return strconv.FormatFloat(float64(n)/(1<<20), 'f', -1, 64) + " MB"
+		return strconv.FormatFloat(math.Round(float64(n)/(1<<20)*10)/10, 'f', -1, 64) + " MB"
 	}
 	return strconv.FormatInt(n/1024, 10) + " kB"
 }
 
 func (p *Pages) editData(r *http.Request, sid string, id int64, f titleForm) (titleEditData, error) {
-	d := titleEditData{adminBase: p.base(r, sid, "Titul", "titles"), ID: id, Form: f, IsSeries: f.Type == model.TypeSeries, Limits: p.limitHints()}
+	d := titleEditData{adminBase: p.base(r, sid, "Titul", "titles"), ID: id, Form: f, IsSeries: f.Type == model.TypeSeries, CanRescan: p.Importer != nil, CanDirectors: p.Importer != nil && p.Importer.CanLookupDirectors(), Limits: p.limitHints(), Collections: p.Catalog.Snapshot().Collections()}
+	if id == 0 && p.Importer != nil { // adding a title by hand is a tab of the Add page
+		d.Active = "importer-add"
+	}
 	var err error
-	if d.Posters, err = p.mediaChoices(r, model.KindPoster, f.PosterFile); err != nil {
+	if d.Posters, d.MorePosters, err = p.mediaChoices(r, id, model.KindPoster, f.PosterFile); err != nil {
 		return d, err
 	}
-	d.Previews, err = p.mediaChoices(r, model.KindPreview, f.PreviewFile)
+	d.Previews, d.MorePreviews, err = p.mediaChoices(r, id, model.KindPreview, f.PreviewFile)
 	return d, err
 }
 
@@ -142,7 +208,11 @@ func (p *Pages) titleNew(w http.ResponseWriter, r *http.Request, sid string) {
 		p.serverError(w, r, sid, err)
 		return
 	}
-	for _, o := range [][2]string{{model.TypeFilm, "Film"}, {model.TypeSeries, "Seriál"}, {model.TypeVideo, "Video"}} {
+	types := [][2]string{{model.TypeFilm, "Film"}, {model.TypeSeries, "Seriál"}}
+	if typ == model.TypeVideo { // there are no videos in this catalog, the type is offered only when asked for by the address
+		types = append(types, [2]string{model.TypeVideo, "Video"})
+	}
+	for _, o := range types {
 		d.Types = append(d.Types, Btn{Label: o[1], Href: "/admin/titles/new?type=" + o[0], On: typ == o[0]})
 	}
 	p.render(w, http.StatusOK, "admin_title.html", d)
@@ -159,8 +229,8 @@ func formFromTitle(t *model.Title) titleForm {
 		Type: t.Type, Name: t.Name, OriginalName: str(t.OriginalName), Description: str(t.Description),
 		Year: intStr(t.Year), AgeMin: intStr(t.AgeMin), AudioLang: str(t.AudioLang), URL: str(t.URL),
 		RuntimeMin: intStr(t.RuntimeMin), CsfdPercent: intStr(t.CsfdPercent), CsfdURL: str(t.CsfdURL),
-		IsDubbed: t.IsDubbed, SubtitleLangs: strings.Join(t.SubtitleLangs, ", "), Tags: strings.Join(t.Tags, ", "),
-		PosterFile: str(t.PosterFile), PreviewFile: str(t.PreviewFile),
+		IsDubbed: t.IsDubbed, Pinned: t.Pinned, SubtitleLangs: strings.Join(t.SubtitleLangs, ", "), Tags: strings.Join(t.Tags, ", "),
+		PosterFile: str(t.PosterFile), PreviewFile: str(t.PreviewFile), Collection: strings.Join(t.Collections, ", "), Director: str(t.Director),
 	}
 }
 
@@ -247,8 +317,8 @@ func (p *Pages) readTitleForm(r *http.Request, typ string) (titleForm, model.Tit
 	f := titleForm{
 		Type: typ, Name: v("name"), OriginalName: v("original_name"), Description: v("description"), Year: v("year"),
 		AgeMin: v("age_min"), AudioLang: v("audio_lang"), URL: v("url"), RuntimeMin: v("runtime_min"),
-		CsfdPercent: v("csfd_percent"), CsfdURL: v("csfd_url"), IsDubbed: v("is_dubbed") != "",
-		SubtitleLangs: v("subtitle_langs"), Tags: v("tags"), PosterFile: v("poster_file"), PreviewFile: v("preview_file"),
+		CsfdPercent: v("csfd_percent"), CsfdURL: v("csfd_url"), IsDubbed: v("is_dubbed") != "", Pinned: v("pinned") != "",
+		SubtitleLangs: v("subtitle_langs"), Tags: v("tags"), PosterFile: v("poster_file"), PreviewFile: v("preview_file"), Collection: v("collection"), Director: v("director"),
 	}
 	fields := map[string]string{}
 	general := ""
@@ -279,10 +349,10 @@ func (p *Pages) readTitleForm(r *http.Request, typ string) (titleForm, model.Tit
 	in := model.TitleInput{
 		Type: typ, Name: f.Name, OriginalName: opt(f.OriginalName), Description: opt(f.Description),
 		Year: parseInt(f.Year, "year", fields), AgeMin: parseInt(f.AgeMin, "age_min", fields),
-		AudioLang: opt(f.AudioLang), IsDubbed: f.IsDubbed, SubtitleLangs: splitList(f.SubtitleLangs),
+		AudioLang: opt(f.AudioLang), IsDubbed: f.IsDubbed, Pinned: f.Pinned, SubtitleLangs: splitList(f.SubtitleLangs),
 		URL: opt(f.URL), RuntimeMin: parseInt(f.RuntimeMin, "runtime_min", fields),
 		CsfdPercent: parseInt(f.CsfdPercent, "csfd_percent", fields), CsfdURL: opt(f.CsfdURL),
-		PosterFile: opt(f.PosterFile), PreviewFile: opt(f.PreviewFile), Tags: splitList(f.Tags),
+		PosterFile: opt(f.PosterFile), PreviewFile: opt(f.PreviewFile), Collections: splitList(f.Collection), Director: opt(f.Director), Tags: splitList(f.Tags),
 	}
 	return f, in, fields, general
 }
