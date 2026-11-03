@@ -1,29 +1,22 @@
-{{define "content"}}<h1>Fronta</h1>
-<p class="hint">Stav zpracování nehotových titulů. Přehraj.to pustí jen asi 5 dotazů za minutu, takže to trvá; průběh se ukládá a po restartu se pokračuje. Nové tituly se přidávají na záložce Přidat.</p>
+{{define "content"}}<div class="qhead"><h1>Fronta</h1><div class="budget" id="budget" title="Přehraj.to pustí jen asi 5 dotazů za minutu"><span class="dim">Přehraj.to</span> <span class="dots" id="b-dots" aria-hidden="true"></span> <b id="b-text">–</b> <span class="dim" id="b-next"></span></div></div>
+{{if .CanDownload}}{{template "queuetabs" (dict "Tab" "import")}}{{end}}
+<p class="hint">Importy z karty Přidat a akce z menu v seznamu Tituly. Úspěšné úlohy samy zmizí, zůstává jen to, co čeká, běží nebo chce pozornost. Při přehrávání videa se práce pozastaví.</p>
 
-<div id="importer" data-csrf="{{.CSRF}}" data-state="/admin/importer/state.json" data-process="/admin/importer/process" data-pause="/admin/importer/pause" data-delete="/admin/importer/delete">
-<div class="progress"><div class="pbar" id="pbar" role="img" aria-label="Stav importu"></div>
-<div class="hint">Rozpočet přehraj.to: <b id="b-text">–</b> · <span id="b-next"></span></div></div>
+<div id="importer" data-csrf="{{.CSRF}}" data-state="/admin/importer/state.json" data-retry="/admin/importer/tasks/retry" data-dismiss="/admin/importer/tasks/dismiss" data-pause="/admin/importer/tasks/pause">
 <div class="toolbar">
   <span class="contents" id="filters"></span>
   <span class="grow"></span>
   <span class="dim" id="sel-count"></span>
   <details class="menu"><summary class="btn small" aria-label="Akce s vybranými">Akce ▾</summary><div class="menu-body">
-  <button class="btn small" type="button" id="do-retry" disabled title="Zařadí vybrané znovu; nenalezené a chybné hledá na přehraj.to bez cache, ostatní doplní, co v katalogu chybí">Zkusit znovu</button>
-  <button class="btn small" type="button" id="do-pause" disabled title="Vezme vybrané, které čekají ve frontě, z fronty; do dalšího „Zkusit znovu“ se nezpracují">Pozastavit</button>
-  <button class="btn small danger" type="button" id="do-delete" disabled title="Odebere vybrané ze seznamu; co už je v katalogu, zůstane">Odebrat ze seznamu</button>
+  <button class="btn small" type="button" id="do-retry" disabled title="Zařadí vybrané znovu (selhané, ke kontrole i pozastavené); import, který selhal, hledá znovu bez cache">Zkusit znovu</button>
+  <button class="btn small" type="button" id="do-pause" disabled title="Vezme vybrané, které čekají na řadu, z fronty; do dalšího „Zkusit znovu“ se nezpracují">Pozastavit</button>
+  <button class="btn small danger" type="button" id="do-dismiss" disabled title="Odebere vybrané z fronty; co už je v katalogu, zůstane">Odebrat z fronty</button>
   </div></details>
 </div>
 <div class="hint" id="msg" role="status" aria-live="polite"></div>
-<div class="tablewrap"><table class="importer">
-  <thead><tr>
-    <th class="c"><input type="checkbox" id="all" aria-label="Vybrat vše zobrazené"></th>
-    <th>Titul</th><th>Stav</th><th>Zdroj</th>
-    <th class="c" title="Je titul v katalogu">V katalogu</th><th class="c">Obrázek</th><th class="c">GIF</th><th class="c">Délka</th>
-    <th class="c" title="Díly s obrázkem / s GIF / všech">Díly</th><th>Chybí / poznámka</th><th></th>
-  </tr></thead>
-  <tbody id="rows"></tbody>
-</table></div>
+<label class="check qall"><input type="checkbox" id="all" aria-label="Vybrat vše zobrazené"> vybrat vše zobrazené</label>
+<div class="qlist" id="rows"></div>
+<p class="dim" id="empty" hidden>Fronta je prázdná.</p>
 <h2>Log</h2>
 <div class="toolbar"><select id="log-level" aria-label="Úroveň logu"><option value="debug">Vše (ladění)</option><option value="info" selected>Info a víc</option><option value="warn">Varování a chyby</option><option value="error">Jen chyby</option></select>
 <input type="search" id="log-q" placeholder="Hledat v logu…" aria-label="Hledat v logu"><span class="dim" id="log-count"></span></div>

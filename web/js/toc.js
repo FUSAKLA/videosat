@@ -2,9 +2,9 @@
 (function () {
   'use strict';
   var main = document.querySelector('main');
-  if (!main) return;
-  var heads = [].slice.call(main.querySelectorAll('h1, h2')).filter(function (h) { return h.textContent.trim(); });
-  if (heads.length < 3) return; // the title and at least two sections
+  if (!main || main.querySelector('[data-no-toc]')) return; // a page with its own tabs has no side menu
+  var heads = [].slice.call(main.querySelectorAll('h1, h2')).filter(function (h) { return h.textContent.trim() && !h.hasAttribute('data-toc-skip'); });
+  if (heads.length < (main.querySelector('[data-toc-skip]') ? 2 : 3)) return; // the title and at least two sections
   var nav = document.createElement('nav'), links = [];
   nav.className = 'toc'; nav.setAttribute('aria-label', 'Na stránce');
   heads.forEach(function (h, i) {

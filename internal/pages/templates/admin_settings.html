@@ -1,28 +1,101 @@
-{{define "content"}}<h1>Nastavení</h1>
-<table>
+{{define "cfgnote"}}{{if .Hot}} <span class="pill" title="Lze použít bez restartu">hned</span>{{end}}{{if .Pending}} <span class="pill" title="Uloženo, ještě se nepoužívá">čeká</span>{{end}}{{end}}
+{{define "settabs"}}<nav class="tabs" aria-label="Nastavení">{{range .Tabs}}<a href="{{.Href}}"{{if eq .Key $.Section}} class="on" aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>{{end}}
+{{define "content"}}<h1 data-no-toc>Nastavení</h1>
+{{template "settabs" .}}
+{{if eq .Section "prehled"}}<table>
 <tr><th scope="row">Počet titulů</th><td>{{.Stats.Titles}}</td></tr>
 <tr><th scope="row">Soubory médií</th><td>{{.Stats.MediaFiles}} ({{.Media}})</td></tr>
 <tr><th scope="row">Volné místo na disku</th><td>{{.Free}}</td></tr>
 <tr><th scope="row">Verze aplikace</th><td>{{.Version}}</td></tr></table>
-<h2>Vzhled</h2>
+<section class="sec"><h2>Záloha</h2><div class="actions"><a class="btn" href="/api/v1/admin/backup">Stáhnout zálohu databáze</a></div></section>{{end}}
+{{if and .Groups (eq .Section "server")}}
+{{if .Pending}}<div class="flash" role="status"><b>Čeká na restart:</b> {{range $i, $it := .Pending}}{{if $i}}, {{end}}{{$it.Label}}{{end}}.{{if .CanRestart}}
+<form class="toolbar" method="post">{{template "csrf" .CSRF}}<button class="btn small" type="submit" formaction="/admin/settings/restart">Restartovat teď</button></form>{{end}}</div>{{end}}
+<p class="hint">Nastavení označená <span class="pill">hned</span> se použijí po uložení, ostatní až po restartu serveru; před uložením takové změny se zeptám.</p>
+<form method="post" action="/admin/settings/server" id="server-form">{{template "csrf" .CSRF}}
+{{range .Groups}}<section class="panel"><h2>{{.Name}}</h2>
+{{$sub := ""}}<div class="fgrid">
+{{range .Items}}{{if ne .Sub $sub}}{{$sub = .Sub}}{{if .Sub}}<h3 class="fsub">{{.Sub}}</h3>{{end}}{{end}}
+{{if eq .Kind "bool"}}<label class="fswitch"><input type="checkbox" name="{{.Key}}" value="1"{{if eq .Value "true"}} checked{{end}}{{if not .Hot}} data-restart="1"{{end}}><span class="knob" aria-hidden="true"></span><span class="ftext"><b>{{.Label}}</b>{{if .Hot}} <span class="pill">hned</span>{{end}}{{if .Hint}}<span class="hint">{{.Hint}}</span>{{end}}</span></label>
+{{else}}<div class="fld"><label for="f-{{.Key}}"><b>{{.Label}}</b>{{if .Hot}} <span class="pill">hned</span>{{end}}<span class="fdef">výchozí {{.Default}}</span></label>
+<div class="inp"><input type="text" id="f-{{.Key}}" name="{{.Key}}" value="{{.Value}}" inputmode="decimal" autocomplete="off"{{if not .Hot}} data-restart="1"{{end}} data-check="/admin/settings/check?key={{.Key}}">{{if .Unit}}<span class="unit">{{.Unit}}</span>{{end}}<button class="revert" type="button" hidden title="Vrátit původní hodnotu" aria-label="Vrátit původní hodnotu">↶</button></div>
+{{if .Hint}}<span class="hint">{{.Hint}}</span>{{end}}</div>
+{{end}}{{end}}</div></section>
+{{end}}
+<div class="savebar" id="savebar" hidden><span id="save-info" role="status" aria-live="polite"></span><span class="grow"></span>
+<button class="btn" type="button" id="save-discard">Zahodit</button><button class="btn primary" type="submit" name="action" value="save">Uložit</button></div>
+<noscript><div class="actions"><button class="btn primary" type="submit" name="action" value="save">Uložit</button></div></noscript>
+</form>{{end}}
+{{if eq .Section "vzhled"}}<section class="panel"><h2>Vzhled</h2>
 <form method="post" action="/admin/settings">{{template "csrf" .CSRF}}
-<div class="compact">
-<label class="field"><span class="label">Motiv</span><select name="theme"><option value="dark"{{if eq .Theme "dark"}} selected{{end}}>Tmavý (ztlumený)</option><option value="light"{{if eq .Theme "light"}} selected{{end}}>Světlý</option></select></label>
-<label class="field"><span class="label">Dlouhé seznamy</span><select name="paging"><option value="pages"{{if eq .Paging "pages"}} selected{{end}}>Stránky (tlačítka Předchozí / Další)</option><option value="scroll"{{if eq .Paging "scroll"}} selected{{end}}>Posun (všechno na jedné stránce, rolování)</option></select></label>
-</div>
-<p class="hint">Co je pohodlnější, záleží na ovladači projektoru; zkus obojí.</p>
-<div class="actions"><button class="btn primary" type="submit">Uložit</button></div></form>
-<h2 id="pozadi">Pozadí katalogu</h2>
-<h3>Nahrát nové pozadí</h3>
-<form method="post" action="/admin/media" enctype="multipart/form-data">{{template "csrf" .CSRF}}<input type="hidden" name="kind" value="background">
-<label class="field"><span class="label">Obrázek</span><input type="file" name="file" accept="image/*" required></label>
-<ul class="hint"><li>{{index .Limits "background"}}; použije se hned.</li><li>Obrázky titulů a náhledy se nahrávají u konkrétního titulu.</li></ul>
-<div class="actions"><button class="btn primary" type="submit">Nahrát a použít</button></div></form>
-<h3>Vybrat pozadí</h3>
-<p class="hint">Klikni na dlaždici a pozadí se přepne. Zvýrazněné je to, které se používá; kliknutí na něj pozadí vypne.</p>
-<div class="mgrid">
-<div class="mcard{{if not .Background}} sel{{end}}"><form method="post" action="/admin/background">{{template "csrf" .CSRF}}<input type="hidden" name="file" value=""><button class="tile none" type="submit">Bez pozadí</button></form></div>
-{{range .Items}}<div class="mcard{{if .IsBG}} sel{{end}}"><form method="post" action="/admin/background">{{template "csrf" $.CSRF}}<input type="hidden" name="file" value="{{if not .IsBG}}{{.File}}{{end}}"><button class="tile" type="submit" title="{{if .IsBG}}Vypnout pozadí{{else}}Použít jako pozadí{{end}}"><span class="frame"><img src="{{.URL}}" alt="" loading="lazy"></span></button></form>
-<div class="hint">{{.Width}}×{{.Height}} · {{.Size}}{{if and .Unused (not .IsBG)}} <a class="btn small danger" href="/admin/media/{{.File}}/delete">Smazat</a>{{end}}</div></div>
+<div class="row"><div class="row-label"><b>Motiv</b><span class="hint">Tmavý je ztlumený, aby projektor nezářil.</span></div>
+<div class="opts" role="radiogroup" aria-label="Motiv">
+<label class="opt"><input type="radio" name="theme" value="dark"{{if eq .Theme "dark"}} checked{{end}}><span class="opt-body"><span class="swatch swatch-dark" aria-hidden="true"></span><b>Tmavý</b><span class="hint">ztlumený</span></span></label>
+<label class="opt"><input type="radio" name="theme" value="light"{{if eq .Theme "light"}} checked{{end}}><span class="opt-body"><span class="swatch swatch-light" aria-hidden="true"></span><b>Světlý</b><span class="hint">měkká šedá</span></span></label>
+</div></div>
+<div class="row"><div class="row-label"><b>Dlouhé seznamy</b><span class="hint">Co je pohodlnější, záleží na ovladači projektoru; zkus obojí.</span></div>
+<div class="opts" role="radiogroup" aria-label="Dlouhé seznamy">
+<label class="opt"><input type="radio" name="paging" value="scroll"{{if eq .Paging "scroll"}} checked{{end}}><span class="opt-body"><b>Posun</b><span class="hint">všechno na jedné stránce, rolování</span></span></label>
+<label class="opt"><input type="radio" name="paging" value="pages"{{if eq .Paging "pages"}} checked{{end}}><span class="opt-body"><b>Stránkování</b><span class="hint">tlačítka Předchozí a Další</span></span></label>
+</div></div>
+<div class="panel-foot"><button class="btn primary" type="submit">Uložit</button></div></form>
+</section>
+<section class="panel"><h2 id="pozadi">Pozadí katalogu</h2>
+<p class="hint">Klikni na dlaždici a pozadí se přepne. Zvýrazněné je to, které se používá; kliknutím na něj, nebo na „Bez pozadí“, se vypne.</p>
+<div class="gallery">
+<form method="post" action="/admin/media" enctype="multipart/form-data" id="bg-upload" class="gcell">{{template "csrf" .CSRF}}<input type="hidden" name="kind" value="background">
+<label class="gtile upload"><input class="sr" type="file" name="file" id="bg-file" accept="image/jpeg,image/png,image/webp" required>
+<svg class="gico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V5m0 0-4 4m4-4 4 4M5 15v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<b>Nahrát nové pozadí</b><span class="hint">{{index .Limits "background"}}. Použije se hned.</span></label>
+<noscript><button class="btn primary" type="submit">Nahrát a použít</button></noscript></form>
+<form method="post" action="/admin/background" class="gcell">{{template "csrf" .CSRF}}<input type="hidden" name="file" value=""><button class="gtile none{{if not .Background}} sel{{end}}" type="submit" aria-pressed="{{if not .Background}}true{{else}}false{{end}}"><b>Bez pozadí</b>{{if not .Background}}<span class="badge-on">Používá se</span>{{end}}</button></form>
+{{range .Items}}<div class="gcell"><form method="post" action="/admin/background">{{template "csrf" $.CSRF}}<input type="hidden" name="file" value="{{if not .IsBG}}{{.File}}{{end}}"><button class="gtile{{if .IsBG}} sel{{end}}" type="submit" aria-pressed="{{if .IsBG}}true{{else}}false{{end}}" title="{{if .IsBG}}Vypnout pozadí{{else}}Použít jako pozadí{{end}}"><img src="{{.URL}}" alt="" loading="lazy">{{if .IsBG}}<span class="badge-on">Používá se</span>{{end}}</button></form>
+<div class="gmeta"><span class="hint">{{.Width}}×{{.Height}} · {{.Size}}</span>{{if and .Unused (not .IsBG)}} <a class="btn small danger" href="/admin/media/{{.File}}/delete">Smazat</a>{{end}}</div></div>
 {{end}}</div>
-<h2>Záloha</h2><div class="actions"><a class="btn" href="/api/v1/admin/backup">Stáhnout zálohu databáze</a></div>{{end}}
+<p class="hint">Obrázky titulů a náhledy se nahrávají u konkrétního titulu.</p>
+</section>{{end}}
+{{if eq .Section "videa"}}<section class="sec"><h2 id="videa">Videa</h2>
+<form method="post" action="/admin/settings/video">{{template "csrf" .CSRF}}
+<label class="field"><span class="label">Složka pro uložená videa</span><input type="text" name="video_dir" value="{{.Video.Dir}}" placeholder="/mnt/videa" autocomplete="off" pattern="/.*" data-msg="Zadej úplnou cestu začínající lomítkem, například /mnt/videa."><span class="hint">Úplná cesta ke složce na disku (musí existovat a jít do ní zapisovat). Prázdné = žádná lokální videa. Při změně složky se už uložená videa nepřenesou.</span></label>
+<label class="check"><input type="checkbox" name="video_download" value="1"{{if .Video.Download}} checked{{end}}> Ukládat videa na disk (stahování; zapíná se pak u titulů)</label>
+<label class="check"><input type="checkbox" name="stream" value="1"{{if .Video.Stream}} checked{{end}}> Přehrávat videa z přehraj.to ve vlastním přehrávači (streamování)</label>
+<div class="actions"><button class="btn primary" type="submit">Uložit</button></div></form>
+{{if .Video.Stored}}<table><tr><th scope="row">Obsazeno</th><td>{{.Video.Used}}{{if .Video.Cap}} z {{.Video.Cap}}{{end}}</td></tr>{{if .Video.Free}}<tr><th scope="row">Volné místo na disku</th><td>{{.Video.Free}}</td></tr>{{end}}</table>
+<div class="actions"><a class="btn" href="/admin/downloads">Fronta stahování</a> <a class="btn danger" href="/admin/downloads/delete?back=/admin/settings/videa">Smazat všechna uložená videa</a></div>{{end}}</section>{{end}}
+{{if and .TMDB (eq .Section "tmdb")}}<section class="sec"><h2 id="tmdb">TMDB</h2>
+<form method="post" action="/admin/settings/tmdb">{{template "csrf" .CSRF}}
+<label class="field"><span class="label">Klíč k themoviedb.org{{if .TMDBHint}} <span class="pill">nastaveno {{.TMDBHint}}</span>{{end}}</span><input type="text" name="tmdb_key" autocomplete="off" maxlength="512" pattern="\S*" data-msg="Klíč nesmí obsahovat mezery." placeholder="{{if .TMDBHint}}nový klíč nahradí současný{{else}}API klíč nebo read access token{{end}}"><span class="hint">S klíčem importér doplňuje režii, rok, popis, hodnocení a pozadí a v seznamu Tituly jsou akce „Aktualizovat metadata“ a „Aktualizovat obrázky“ z TMDB. Platí hned. Klíč je uložený v databázi a je tedy i v její záloze.</span></label>
+{{if .TMDBHint}}<label class="check"><input type="checkbox" name="remove" value="1"> Odebrat klíč (vypne dohledávání z TMDB)</label>{{end}}
+<div class="actions"><button class="btn primary" type="submit">Uložit</button></div></form>
+</section>{{end}}
+{{if eq .Section "pristup"}}<section class="sec"><h2 id="pristup">Přístup</h2>
+<h3>PIN administrace</h3>
+<form method="post" action="/admin/settings/pin">{{template "csrf" .CSRF}}
+<div class="compact">
+<label class="field"><span class="label">Současný PIN</span><input type="password" name="current" autocomplete="current-password" required></label>
+<label class="field"><span class="label">Nový PIN</span><input type="password" name="new" autocomplete="new-password" minlength="{{.PINMin}}" required></label>
+<label class="field"><span class="label">Nový PIN znovu</span><input type="password" name="again" autocomplete="new-password" minlength="{{.PINMin}}" required data-match="new" data-msg="PINy se neshodují."></label>
+</div>
+<p class="hint">Aspoň {{.PINMin}} znaků. Ostatní přihlášená zařízení se odhlásí. Uložený je jen otisk PINu a má přednost před KATALOG_ADMIN_PIN.</p>
+<div class="actions"><button class="btn primary" type="submit">Změnit PIN</button></div></form>
+<h3>Přihlášení do administrace</h3>
+<form method="post" action="/admin/settings/open">{{template "csrf" .CSRF}}
+{{if .AdminOpen}}<p class="hint"><b>Administrace je dnes bez přihlášení</b>: kdokoli v síti ji může otevřít a měnit katalog, nastavení i mazat. API dál vyžaduje token.</p>
+<input type="hidden" name="open" value="0"><div class="actions"><button class="btn primary" type="submit">Znovu vyžadovat PIN</button></div>
+{{else}}<label class="check"><input type="checkbox" name="open" value="1"> Vypnout přihlášení do administrace</label>
+<label class="field"><span class="label">Současný PIN (potvrzení)</span><input type="password" name="current" autocomplete="current-password"></label>
+<p class="hint">Hodí se jen v důvěryhodné domácí síti: kdokoli, kdo se k serveru dostane, pak může katalog měnit i mazat. API dál vyžaduje token. Vrátit se dá tady, nebo příkazem <code>katalog reset-auth</code>.</p>
+<div class="actions"><button class="btn" type="submit">Uložit</button></div>{{end}}</form>
+<h3>API token</h3>
+<form method="post" action="/admin/settings/api-open">{{template "csrf" .CSRF}}
+{{if .APIOpen}}<p class="hint"><b>API je dnes bez tokenu</b>: kdokoli v síti může číst i zapisovat (zápisy musí mít hlavičku <code>X-Katalog: 1</code>). Token, pokud existuje, dál funguje.</p>
+<input type="hidden" name="open" value="0"><div class="actions"><button class="btn primary" type="submit">Znovu vyžadovat token</button></div>
+{{else}}<label class="check"><input type="checkbox" name="open" value="1"> Vypnout nutnost tokenu u API</label>
+<label class="field"><span class="label">Současný PIN (potvrzení)</span><input type="password" name="current" autocomplete="current-password"></label>
+<p class="hint">Jen pro důvěryhodnou domácí síť. Kdokoli, kdo se k serveru dostane, pak může číst i měnit katalog a nastavení (přes API). Zápisy musí mít hlavičku <code>X-Katalog: 1</code>, aby je nešlo vyvolat z cizí webové stránky. Token, pokud existuje, dál funguje.</p>
+<div class="actions"><button class="btn" type="submit">Uložit</button></div>{{end}}</form>
+<p class="hint">Token používá agent (Claude Code) k zápisu do katalogu. Nový se ukáže jen jednou, uložený je jen jeho otisk, a nahradí KATALOG_API_TOKEN. Zapomenutý PIN nebo token vrátí na hodnoty z prostředí příkaz <code>katalog reset-auth</code>.</p>
+<div class="actions"><a class="btn" href="/admin/settings/token">Vygenerovat nový token</a></div>
+</section>{{end}}
+{{end}}
+{{define "scripts"}}<script src="/js/settings-appearance.js"></script><script src="/js/settings-server.js"></script>{{end}}

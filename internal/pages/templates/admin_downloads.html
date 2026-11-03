@@ -1,0 +1,15 @@
+{{define "headextra"}}{{if .Running}}<meta http-equiv="refresh" content="5">{{end}}{{end}}
+{{define "content"}}<h1>Fronta</h1>
+{{if .CanDownload}}{{template "queuetabs" (dict "Tab" "downloads")}}
+<p class="hint">Videa se stahují po jednom, v původní kvalitě a bez překódování. Zapíná se na titulu nebo v seznamu Tituly (Akce ▾ → Stáhnout lokálně). Obsazeno: <b>{{.Used}}</b>{{if .Cap}} z {{.Cap}}{{end}}{{if .Free}} · volné místo na disku: {{.Free}}{{end}}.{{if .Running}} Stránka se sama obnovuje.{{end}}</p>
+{{if .LeftCount}}<p class="hint">Ve frontě: <b>{{.LeftCount}}</b> {{if eq .LeftCount 1}}video{{else}}videí{{end}}, zbývá stáhnout <b>{{.Left}}</b>{{if .LeftEta}}, odhad <b>{{.LeftEta}}</b>{{end}}{{if .Speed}} (rychlost {{.Speed}}){{else}} (odhad času se ukáže, až se rozběhne stahování){{end}}.{{if .Unsized}} U {{.Unsized}} videí zatím není známá velikost, do odhadu se nepočítají.{{end}}</p>{{end}}
+{{if .Rows}}<form method="post" id="dl-form">{{template "csrf" .CSRF}}<input type="hidden" name="back" value="/admin/downloads">
+<div class="tablewrap"><table class="importer"><thead><tr><th>Video</th><th>Stav</th><th>Průběh</th><th>Odhad</th><th></th></tr></thead><tbody>
+{{range .Rows}}<tr><td><a href="/admin/titles/{{.TitleID}}">{{.Name}}</a></td><td>{{.StatusCz}}{{if .Error}}<div class="miss">{{.Error}}</div>{{end}}</td>
+<td>{{if eq .Status "downloading"}}<progress max="100" value="{{.Percent}}"></progress> {{end}}{{.Size}}{{if and (eq .Status "downloading") .Percent}} ({{.Percent}} %){{end}}</td>
+<td>{{.Eta}}</td>
+<td class="c">{{if .CanRetry}}<button class="btn small" type="submit" formaction="/admin/downloads/start" name="title" value="{{.TitleID}}">Zkusit znovu</button> {{end}}{{if .CanCancel}}<button class="btn small" type="submit" formaction="/admin/downloads/stop" name="title" value="{{.TitleID}}" title="Zruší stahování všech čekajících a chybných dílů titulu; hotová videa zůstanou">Zrušit</button>{{end}}</td></tr>
+{{end}}</tbody></table></div></form>
+{{else}}<p class="dim">Nic se nestahuje.</p>{{end}}
+<div class="actions"><a class="btn danger" href="/admin/downloads/delete?back=/admin/downloads">Smazat všechna uložená videa</a></div>
+{{else}}<p class="hint">Stahování videí je vypnuté. Zapne se v Nastavení → Videa (složka na disku a Ukládat videa na disk).</p>{{end}}{{end}}

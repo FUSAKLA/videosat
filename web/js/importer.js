@@ -1,113 +1,128 @@
-// Import titles: the progress table, the selection and the buttons that queue titles for the importer.
+// Queue: the imports and the actions on titles that wait, run, were paused, failed or need a look (the successful ones are gone),
+// the selection and the buttons that retry, pause or remove them, the request budget of prehraj.to and the log.
 (function () {
   'use strict';
   var root = document.getElementById('importer');
   if (!root) return;
-  var csrf = root.dataset.csrf, stateURL = root.dataset.state, processURL = root.dataset.process, pauseURL = root.dataset.pause, deleteURL = root.dataset.delete;
-  var LABEL = { idle: 'čeká na zařazení', queued: 've frontě', searching: 'hledá se', found: 'nalezeno', uploading: 'stahuje a nahrává',
-    done: 'hotovo', duplicate: 'duplicita', not_found: 'nenalezeno', error: 'chyba', interrupted: 'přerušeno', paused: 'pozastaveno' };
-  var PENDING = ['queued', 'searching', 'found', 'uploading'];
-  // finished: processed and complete, or a duplicate; a title that was imported and later deleted from the catalog stays finished (it does not return to the queue)
-  function isOK(e) {
-    if (PENDING.indexOf(e.status) >= 0) return false;
-    if ((e.status === 'done' || e.status === 'duplicate') && !e.coverage.in_catalog) return true; // a duplicate: the link is already in the catalog (maybe under another name)
-    return e.coverage.in_catalog && !(e.coverage.missing || []).length;
-  }
+  var csrf = root.dataset.csrf, stateURL = root.dataset.state;
+  var URLS = { retry: root.dataset.retry, dismiss: root.dataset.dismiss, pause: root.dataset.pause };
+  var NAME = { import: 'Import', images: 'Aktualizovat obrázky', metadata: 'Aktualizovat metadata', links: 'Zkontrolovat odkazy', prehraj: 'Najít na přehraj.to' };
+  var STATE = { queued: 'čeká', running: 'běží', paused: 'pozastaveno', failed: 'chyba', review: 'ke kontrole' };
+  var PILL = { queued: 'queued', running: 'searching', paused: 'paused', failed: 'error', review: 'not_found' };
+  var RANKS = { running: 0, queued: 1, paused: 2, failed: 3, review: 4 };
+  // two tabs: what runs or waits (one list, the waiting ones are grey) and what needs a look
   var FILTERS = [
-    ['notok', 'Nehotové', function (e) { return !isOK(e); }],
-    ['pending', 'Ve frontě / rozpracované', function (e) { return PENDING.indexOf(e.status) >= 0; }],
-    ['incomplete', 'Chybí něco', function (e) { return e.coverage.in_catalog && (e.coverage.missing || []).length > 0; }],
-    ['bad', 'Nenalezeno / chyba', function (e) { return e.status === 'not_found' || e.status === 'error'; }],
-    ['notin', 'Není v katalogu', function (e) { return !e.coverage.in_catalog; }]
+    ['queue', 'Fronta', function (x) { return x.status === 'running' || x.status === 'queued' || x.status === 'paused'; }],
+    ['problem', 'Ke kontrole', function (x) { return x.status === 'failed' || x.status === 'review'; }]
   ];
   var $ = function (id) { return document.getElementById(id); };
   var sel = new Set();
-  var filter = 'notok', data = null, lastKey = '';
+  var filter = 'queue', data = null, lastKey = '';
 
-  // ✓ is there, ✗ only when the importer has finished and it is missing, ? when the importer has not got to it yet
-  function mark(ok, na, unknown) {
-    var s = document.createElement('span');
-    s.className = 'mk ' + (na ? 'na' : ok ? 'yes' : unknown ? 'unk' : 'no');
-    s.textContent = na ? '·' : ok ? '✓' : unknown ? '?' : '✗';
+  function visible() { return data.tasks.filter(FILTERS.filter(function (f) { return f[0] === filter; })[0][2]); }
+
+  var SHOWN = 30, expanded = false;
+
+  // an action as an icon button (the label is the tooltip and for screen readers)
+  var ICONS = {
+    edit: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
+    pause: 'M8 5v14M16 5v14',
+    remove: 'M5 7h14M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3'
+  };
+  function svg(d) {
+    var ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
+    s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); s.setAttribute('class', 'ico');
+    p.setAttribute('d', d); p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2');
+    p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round');
+    s.appendChild(p);
     return s;
   }
-  var SETTLED = ['done', 'duplicate', 'not_found', 'error'];
-  function visible() { return data.entries.filter(FILTERS.filter(function (x) { return x[0] === filter; })[0][2]); }
-
-  function row(e) {
-    var c = e.coverage, tr = document.createElement('tr'), inCat = c.in_catalog, series = e.kind === 'series';
-    if (sel.has(e.key)) tr.className = 'sel';
-    function cell(cls) { var td = document.createElement('td'); if (cls) td.className = cls; tr.appendChild(td); return td; }
+  function iconBtn(el, icon, label, danger) {
+    el.className = 'btn icon small ibtn' + (danger ? ' danger' : '');
+    el.title = label; el.setAttribute('aria-label', label);
+    el.appendChild(svg(ICONS[icon]));
+    return el;
+  }
+  function row(x) {
+    var tr = document.createElement('div'); tr.className = 'qrow' + (sel.has(x.id) ? ' sel' : '') + (x.status === 'queued' || x.status === 'paused' ? ' wait' : '');
     var cb = document.createElement('input');
-    cb.type = 'checkbox'; cb.checked = sel.has(e.key); cb.setAttribute('aria-label', 'Vybrat ' + e.name);
-    cb.addEventListener('change', function () { if (cb.checked) sel.add(e.key); else sel.delete(e.key); tr.classList.toggle('sel', cb.checked); updateButtons(); });
-    cell('c').appendChild(cb);
-    cell().textContent = e.name + (series ? ' (seriál)' : '');
-    var pill = document.createElement('span'); pill.className = 'pill st-' + e.status; pill.textContent = LABEL[e.status] || e.status; cell().appendChild(pill);
-    cell().textContent = e.found_in || '';
-    var unk = SETTLED.indexOf(e.status) < 0;
-    cell('c').appendChild(mark(inCat, false, unk));
-    cell('c').appendChild(mark(c.poster, !inCat, unk));
-    cell('c').appendChild(mark(c.preview, !inCat, unk));
-    cell('c').appendChild(mark(c.runtime, !inCat || series, unk));
-    cell('c').textContent = inCat && series ? c.ep_posters + ' / ' + c.ep_previews + ' / ' + c.episodes : '';
-    var last = cell();
-    if (inCat && (c.missing || []).length) { var m = document.createElement('div'); m.className = 'miss'; m.textContent = 'chybí: ' + c.missing.join(', '); m.title = m.textContent; last.appendChild(m); }
-    if (e.detail) { var d = document.createElement('div'); d.className = 'hint clip'; d.textContent = e.detail.length > 120 ? e.detail.slice(0, 120) + '...' : e.detail; d.title = e.detail; last.appendChild(d); }
-    var edit = document.createElement('a'); edit.className = 'btn small'; edit.href = '/admin/importer/add?edit=' + encodeURIComponent(e.key); edit.textContent = 'Upravit';
-    cell().appendChild(edit);
+    cb.type = 'checkbox'; cb.checked = sel.has(x.id); cb.setAttribute('aria-label', 'Vybrat ' + x.label);
+    cb.addEventListener('change', function () { if (cb.checked) sel.add(x.id); else sel.delete(x.id); tr.classList.toggle('sel', cb.checked); updateButtons(); });
+    tr.appendChild(cb);
+
+    var main = document.createElement('div'); main.className = 'qmain';
+    var title = x.kind === 'import' ? document.createElement('span') : document.createElement('a');
+    title.className = 'qtitle';
+    if (x.kind === 'import') title.textContent = x.label + (x.key.indexOf('series:') === 0 ? ' (seriál)' : '');
+    else { title.href = '/admin/titles/' + x.title_id; title.textContent = x.label; }
+    var sub = document.createElement('div'); sub.className = 'qsub';
+    sub.textContent = (NAME[x.kind] || x.name) + (x.detail ? ' · ' + (x.detail.length > 160 ? x.detail.slice(0, 160) + '…' : x.detail) : '');
+    if (x.detail) sub.title = x.detail;
+    main.appendChild(title); main.appendChild(sub); tr.appendChild(main);
+
+    var pill = document.createElement('span'); pill.className = 'pill st-' + (PILL[x.status] || x.status); pill.textContent = STATE[x.status] || x.status; tr.appendChild(pill);
+
+    var acts = document.createElement('div'); acts.className = 'qacts';
+    function btn(text, key, cls) {
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'btn small' + (cls ? ' ' + cls : ''); b.textContent = text;
+      b.addEventListener('click', function () { act(key, [x.id]); });
+      return b;
+    }
+    if (x.status === 'failed' || x.status === 'review') acts.appendChild(btn('Zkusit znovu', 'retry'));
+    if (x.status === 'paused') acts.appendChild(btn('Pokračovat', 'retry'));
+    if (x.kind === 'import' && x.status !== 'running') {
+      var edit = document.createElement('a'); edit.href = '/admin/importer/add?edit=' + encodeURIComponent(x.key);
+      acts.appendChild(iconBtn(edit, 'edit', 'Upravit'));
+    }
+    if (x.status === 'queued') {
+      var pause = document.createElement('button'); pause.type = 'button';
+      pause.addEventListener('click', function () { act('pause', [x.id]); });
+      acts.appendChild(iconBtn(pause, 'pause', 'Pozastavit'));
+    }
+    if (x.status !== 'running') {
+      var del = document.createElement('button'); del.type = 'button';
+      del.addEventListener('click', function () { act('dismiss', [x.id]); });
+      acts.appendChild(iconBtn(del, 'remove', 'Odebrat z fronty', true));
+    }
+    tr.appendChild(acts);
     return tr;
   }
 
   function renderFilters() {
     var box = $('filters'); box.replaceChildren();
     FILTERS.forEach(function (f) {
-      var b = document.createElement('button'); b.type = 'button'; b.className = 'btn small' + (f[0] === filter ? ' is-on' : '');
-      b.textContent = f[1] + ' (' + data.entries.filter(f[2]).length + ')';
-      b.addEventListener('click', function () { filter = f[0]; lastKey = ''; render(); });
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'btn small' + (f[0] === filter ? ' is-on' : ''); b.setAttribute('aria-pressed', f[0] === filter);
+      b.textContent = f[1] + ' ' + data.tasks.filter(f[2]).length;
+      b.addEventListener('click', function () { filter = f[0]; expanded = false; lastKey = ''; render(); });
       box.appendChild(b);
     });
   }
   function updateButtons() {
     $('sel-count').textContent = sel.size ? 'vybráno ' + sel.size : 'Pro akce nejdřív vyber položky';
-    ['do-retry', 'do-pause', 'do-delete'].forEach(function (id) { $(id).disabled = sel.size === 0; });
-    if (data) { var v = visible(); $('all').checked = v.length > 0 && v.every(function (e) { return sel.has(e.key); }); }
+    ['do-retry', 'do-pause', 'do-dismiss'].forEach(function (id) { $(id).disabled = sel.size === 0; });
+    if (data) { var v = visible(); $('all').checked = v.length > 0 && v.every(function (x) { return sel.has(x.id); }); }
   }
   function render() {
-    var k = JSON.stringify([data.entries, filter]);
+    var k = JSON.stringify([data.tasks, filter]);
     if (k !== lastKey) {
       lastKey = k;
-      var rows = $('rows'); rows.replaceChildren.apply(rows, visible().map(row));
+      // a selected task that is gone (it finished) is no longer selected
+      var ids = new Set(data.tasks.map(function (x) { return x.id; }));
+      sel.forEach(function (id) { if (!ids.has(id)) sel.delete(id); });
+      var rows = $('rows'), list = visible(), nodes = [];
+      list.sort(function (p, q) { return RANKS[p.status] - RANKS[q.status]; });
+      (expanded ? list : list.slice(0, SHOWN)).forEach(function (x) { nodes.push(row(x)); });
+      if (list.length > SHOWN) {
+        var more = document.createElement('button'); more.type = 'button'; more.className = 'qmore';
+        more.textContent = expanded ? 'Zobrazit méně ▴' : 'Zobrazit dalších ' + (list.length - SHOWN) + ' ▾';
+        more.addEventListener('click', function () { expanded = !expanded; lastKey = ''; render(); });
+        nodes.push(more);
+      }
+      rows.replaceChildren.apply(rows, nodes);
+      $('empty').hidden = list.length > 0;
       renderFilters();
     }
     updateButtons();
-  }
-
-  // the segments are exclusive (first match wins) and clicking one switches the table filter
-  var SEGMENTS = [
-    ['paused', 'pozastaveno', 'paused', function (e) { return e.status === 'paused'; }],
-    ['incomplete', 'něco chybí', 'incomplete', function (e) { return PENDING.indexOf(e.status) < 0 && e.coverage.in_catalog && (e.coverage.missing || []).length > 0; }],
-    ['pending', 've frontě / rozpracováno', 'pending', function (e) { return PENDING.indexOf(e.status) >= 0; }],
-    ['bad', 'nenalezeno / chyba', 'bad', function (e) { return e.status === 'not_found' || e.status === 'error'; }],
-    ['notin', 'zatím mimo katalog', 'notin', function () { return true; }]
-  ];
-  function renderProgress(entries) {
-    var counts = SEGMENTS.map(function () { return 0; });
-    entries.filter(function (e) { return !isOK(e) || e.status === 'not_found' || e.status === 'error'; }).forEach(function (e) { // finished titles are not shown here, they are in Tituly
-      for (var i = 0; i < SEGMENTS.length; i++) if (SEGMENTS[i][3](e)) { counts[i]++; break; }
-    });
-    var bar = $('pbar'), total = counts.reduce(function (a, b) { return a + b; }, 0);
-    bar.replaceChildren();
-    if (!total) { bar.textContent = 'Nic nečeká'; bar.className = 'pbar empty'; return; }
-    bar.className = 'pbar';
-    SEGMENTS.forEach(function (sg, i) {
-      if (!counts[i]) return;
-      var seg = document.createElement('button'); seg.type = 'button'; seg.className = 'seg-' + sg[2];
-      seg.style.width = (100 * counts[i] / total) + '%';
-      seg.textContent = counts[i] + ' ' + sg[1]; seg.title = counts[i] + ' ' + sg[1];
-      seg.addEventListener('click', function () { filter = sg[0]; lastKey = ''; render(); });
-      bar.appendChild(seg);
-    });
   }
 
   var RANK = { debug: 0, info: 1, warn: 2, error: 3 }, logLines = [];
@@ -130,10 +145,10 @@
   function tick() {
     fetch(stateURL, { cache: 'no-store', credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (d) {
       data = d;
-      renderProgress(d.entries);
-      var b = d.budget;
+      var b = d.budget, dots = $('b-dots'); dots.replaceChildren();
+      for (var i = 0; i < b.limit; i++) { var dot = document.createElement('i'); dot.className = i < b.used ? 'on' : ''; dots.appendChild(dot); }
       $('b-text').textContent = b.used + ' / ' + b.limit;
-      $('b-next').textContent = b.next_in_seconds > 0 ? 'další dotaz za ' + b.next_in_seconds + ' s' : 'volno';
+      $('b-next').textContent = b.next_in_seconds > 0 ? '· další dotaz za ' + b.next_in_seconds + ' s' : '· volno';
       if (d.catalog.error) $('msg').textContent = 'Katalog se nepodařilo načíst: ' + d.catalog.error;
       render();
       renderLog(d.log || []);
@@ -144,41 +159,24 @@
     var body = new URLSearchParams();
     body.append('_csrf', csrf);
     Object.keys(fields).forEach(function (k) { [].concat(fields[k]).forEach(function (v) { body.append(k, v); }); });
-    return fetch(url || processURL, { method: 'POST', credentials: 'same-origin', body: body }).then(function (r) {
+    return fetch(url, { method: 'POST', credentials: 'same-origin', body: body }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     });
   }
   function say(text) { $('msg').textContent = text; }
-  function fail(e) { say('Chyba: ' + e.message); }
-  function done(text) { sel.clear(); lastKey = ''; tick(); say(text); }
-  // a title that was not found or failed is searched again without the cache, the rest is only completed
-  $('do-retry').addEventListener('click', function () {
-    var byKey = {}; data.entries.forEach(function (e) { byKey[e.key] = e; });
-    var keys = Array.from(sel), bad = keys.filter(function (k) { var e = byKey[k]; return e && (e.status === 'not_found' || e.status === 'error'); });
-    var rest = keys.filter(function (k) { return bad.indexOf(k) < 0; });
-    var queued = 0, skipped = 0;
-    function one(list, fresh) {
-      if (!list.length) return Promise.resolve();
-      var f = { keys: list }; if (fresh) f.fresh = '1';
-      return post(f).then(function (j) { queued += j.queued; skipped += j.skipped; });
-    }
-    one(bad, true).then(function () { return one(rest, false); }).then(function () {
-      done('Zařazeno ' + queued + (skipped ? ', přeskočeno ' + skipped + ' (už se zpracovává)' : '') + '.');
-    }).catch(fail);
-  });
-  $('do-pause').addEventListener('click', function () {
-    var n = sel.size;
-    post({ keys: Array.from(sel) }, pauseURL).then(function (j) {
-      done('Pozastaveno ' + j.paused + (j.paused < n ? ' (' + (n - j.paused) + ' nečeká ve frontě)' : '') + '.');
-    }).catch(fail);
-  });
-  $('do-delete').addEventListener('click', function () {
-    if (!window.confirm('Odebrat ' + sel.size + ' vybraných položek ze seznamu? To, co už je v katalogu, zůstane.')) return;
-    post({ keys: Array.from(sel) }, deleteURL).then(function (j) { done('Odebráno ' + j.deleted + '.'); }).catch(fail);
-  });
+  var DONE = { retry: 'Zařazeno znovu: ', pause: 'Pozastaveno: ', dismiss: 'Odebráno: ' };
+  function act(kind, ids) {
+    if (!ids.length) return;
+    if (kind === 'dismiss' && ids.length > 1 && !window.confirm('Odebrat ' + ids.length + ' vybraných položek z fronty? To, co už je v katalogu, zůstane.')) return;
+    post({ ids: ids }, URLS[kind]).then(function (j) { sel.clear(); lastKey = ''; tick(); say(DONE[kind] + j.n + (j.n < ids.length ? ' z ' + ids.length : '') + '.'); })
+      .catch(function (e) { say('Chyba: ' + e.message); });
+  }
+  $('do-retry').addEventListener('click', function () { act('retry', Array.from(sel)); });
+  $('do-pause').addEventListener('click', function () { act('pause', Array.from(sel)); });
+  $('do-dismiss').addEventListener('click', function () { act('dismiss', Array.from(sel)); });
   $('all').addEventListener('change', function (ev) {
-    visible().forEach(function (e) { if (ev.target.checked) sel.add(e.key); else sel.delete(e.key); });
+    visible().forEach(function (x) { if (ev.target.checked) sel.add(x.id); else sel.delete(x.id); });
     lastKey = ''; render();
   });
   tick(); setInterval(tick, 2000);

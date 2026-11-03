@@ -26,6 +26,16 @@ paths:
       responses:
         "200": { description: image or GIF }
         "404": { $ref: "#/components/responses/Error" }
+  /video/{file}:
+    get:
+      summary: Locally stored video (supports Range)
+      security: []
+      parameters:
+        - { name: file, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: MP4 video }
+        "206": { description: Part of the video }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/openapi.yaml:
     get:
       summary: Tato specifikace
@@ -320,10 +330,10 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
   /api/v1/wanted:
     get:
-      summary: The list of titles the importer should find (what we want in the catalog), with how each one stands
+      summary: "The imports in the queue (the titles that wait, run, are paused, failed or need a look)"
       description: >
-        Every entry has the wanted fields, a `status` (idle, queued, searching, found, uploading, done, duplicate, not_found,
-        error, interrupted), where it was found and what the catalog has of it (`coverage`, including what is missing).
+        Every entry has the fields of the wanted title and a `status` (queued, running, paused, failed, review) with the reason or
+        progress in `detail`. A title that was imported is in the catalog and gone from the queue, so an empty list means done.
       responses:
         "200":
           description: The list
@@ -337,7 +347,13 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     post:
-      summary: Adds a title to the wanted list (an entry with the same key is replaced); it is not searched for until queued
+      summary: Queues the import of a title (a waiting or failed entry with the same key is replaced)
+      description: >
+        Either the fields of the entry, or `link`: the address of the film or series on themoviedb.org or csfd.cz. The kind, the
+        name, the year and the other names are then read from the page (TMDB needs the TMDB key, otherwise 409; a ČSFD page
+        also gives the description, the rating and, for a series, the number of episodes of its seasons), the link is kept
+        with the entry, and the other fields of the request (tags, lang, dub, exclude, eps, …) are kept
+        as given.
       requestBody:
         required: true
         content:
@@ -356,7 +372,7 @@ paths:
     parameters:
       - { name: key, in: path, required: true, description: "kind:slug of the name, e.g. film:muj-soused-totoro", schema: { type: string } }
     put:
-      summary: Replaces an entry of the wanted list (the name may change)
+      summary: "Replaces a title in the queue of imports (the name may change); 409 while it is being imported"
       requestBody:
         required: true
         content:
@@ -372,18 +388,76 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     delete:
-      summary: Removes an entry from the wanted list (what is in the catalog stays)
+      summary: "Removes a title from the queue of imports (what is in the catalog stays); 404 when there is none or it is running"
       responses:
         "204": { description: Removed }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/importer/log:
+    get:
+      summary: The last lines of the importer log (what was searched, why a title was not found, failed requests)
+      parameters:
+        - { name: level, in: query, description: Lowest level to return, schema: { type: string, enum: [debug, info, warn, error] } }
+        - { name: q, in: query, description: Only lines containing the text (case-insensitive), e.g. the name of a title, schema: { type: string } }
+        - { name: since, in: query, description: Only lines from this time on (RFC 3339), schema: { type: string, format: date-time } }
+        - { name: limit, in: query, description: The newest n lines (default 200), schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: The lines, newest last. The whole history since the server started, kept in a file in the import directory (rotated at about 8 MB, emptied on restart)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        t: { type: string, description: Time of day (HH:MM:SS) }
+                        at: { type: string, format: date-time }
+                        level: { type: string }
+                        text: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/tmdb/search:
+    get:
+      summary: Looks films and series up on TMDB (the addresses in the result are what POST /wanted takes as `link`)
+      parameters:
+        - { name: q, in: query, required: true, description: The typed name (at least two characters), schema: { type: string } }
+      responses:
+        "200":
+          description: Up to eight suggestions, the most relevant first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        kind: { type: string, enum: [film, series] }
+                        name: { type: string, description: The Czech name (the original when there is no Czech one) }
+                        original_name: { type: string }
+                        year: { type: integer }
+                        overview: { type: string }
+                        poster: { type: string, description: A small picture }
+                        url: { type: string, description: The address of the page on TMDB }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: There is no TMDB key (KATALOG_TMDB_KEY), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /api/v1/wanted/process:
     post:
-      summary: Queues titles of the wanted list for the importer
+      summary: Queues imports that failed, need a look or are paused again
       description: >
-        With `keys` the given entries are processed again, also finished ones (the importer then completes what the catalog
-        lacks and never overwrites anything); without keys everything that is not finished is queued. The work runs in the
-        background (prehraj.to allows about 5 requests a minute), follow it in the list.
+        With `keys` the given entries, without keys all of them. A repeated attempt searches without the cache of the search
+        pages. The work runs in the background (prehraj.to allows about 5 requests a minute), follow it in the list.
       requestBody:
         content:
           application/json:
@@ -405,21 +479,31 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
   /api/v1/rescan:
     get:
-      summary: State and result of the last rescan of the links
+      summary: The actions on titles (update images, update metadata, check links) that wait, run or failed, and the last broken links
+      description: >
+        The actions are tasks of the queue: a successful one is gone when it finishes, so the list holds only what waits, runs,
+        failed (`status` failed, with the reason in `detail`) or needs a look (`review`, an unsure match on TMDB).
       responses:
         "200":
-          description: Progress (running, phase, done, total) and the broken links found
+          description: running (something waits or runs), tasks, and the broken links found by the last link checks
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   running: { type: boolean }
-                  phase: { type: string, description: "links | images | metadata" }
-                  done: { type: integer }
-                  total: { type: integer }
-                  refreshed: { type: integer }
                   finished: { type: string, format: date-time }
+                  tasks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, description: "kind:title id" }
+                        kind: { type: string, enum: [images, metadata, links, prehraj] }
+                        title_id: { type: integer }
+                        label: { type: string }
+                        status: { type: string, enum: [queued, running, failed, review] }
+                        detail: { type: string }
                   broken:
                     type: array
                     items:
@@ -433,9 +517,10 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     post:
-      summary: Checks that the links of the titles still lead to a video
+      summary: Queues actions on titles (check the links, update images, update metadata)
       description: >
-        Runs in the background. By default only the links are checked (`links`), broken ones are only reported (nothing is
+        The actions go to the queue (one task per title and action, the same one is not queued twice) and run in the background,
+        one kind at a time within its limit; they wait while a video is playing. By default only the links are checked (`links`), broken ones are only reported (nothing is
         deleted). With `images` the small images made by the importer are renewed from the larger snapshots, with `metadata`
         the missing directors are looked up. `refresh` (the old form) means all three.
       requestBody:
@@ -448,6 +533,7 @@ paths:
                 links: { type: boolean, description: Check the links (default true unless other actions are chosen explicitly) }
                 images: { type: boolean }
                 metadata: { type: boolean }
+                prehraj: { type: boolean, description: Look the titles up on prehraj.to and switch the links that lead to DAFilms there (only a sure match is switched, the rest is listed for a decision) }
                 refresh: { type: boolean, description: Deprecated; all three actions }
       responses:
         "202":
@@ -458,6 +544,7 @@ paths:
                 type: object
                 properties:
                   started: { type: boolean }
+                  queued: { type: integer, description: How many tasks were added }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
@@ -609,6 +696,51 @@ paths:
                         name: { type: string }
                         reason: { type: string }
         "401": { $ref: "#/components/responses/Error" }
+  /api/v1/titles/{id}/download:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    post:
+      summary: Queues every video of the title for storing locally (and queues the failed ones again)
+      responses:
+        "204": { description: Queued }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Cancels the downloading of the title and deletes its stored video files
+      responses:
+        "204": { description: Cancelled and deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/config:
+    get:
+      summary: Application settings (limits, timeouts, importer and downloader parameters; no secrets) with defaults and what the running server uses
+      responses:
+        "200": { description: "items[] (key, group, label, kind, hot, value, default, running, saved, pending), restart_needed, can_restart" }
+        "401": { $ref: "#/components/responses/Error" }
+    patch:
+      summary: Saves settings (a JSON object key → value as text). All or nothing; a value equal to the default forgets the saved one. `?apply=true` also puts the hot ones into use.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: { type: string } }
+      responses:
+        "200": { description: The settings after saving }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/config/reload:
+    post:
+      summary: Reads the saved settings again and applies the hot ones; the others wait for a restart
+      responses:
+        "200": { description: The settings }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/restart:
+    post:
+      summary: Restarts the server (answers first). Use after changing settings with `pending` true and `hot` false.
+      responses:
+        "202": { description: Restarting }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/media/{file}:
     delete:
       summary: Deletes an unused file
@@ -706,18 +838,16 @@ components:
         dub: { type: boolean, description: Prefer and mark as dubbed }
         eps: { type: string, description: "Series: episode counts of the seasons (26,26) or auto (default)" }
         min_min: { type: integer, description: "Film: the shortest recording in minutes (default 40)" }
+        link: { type: string, description: "On POST: the address of the title on themoviedb.org or csfd.cz, instead of name and kind. In the list: the page the entry was made from" }
+        tmdb: { type: integer, description: The id on themoviedb.org (set from `link`); the director, description and year are then taken by it }
     WantedItem:
       allOf:
         - $ref: "#/components/schemas/WantedInput"
         - type: object
           properties:
             key: { type: string }
-            status: { type: string }
-            found_in: { type: string }
+            status: { type: string, enum: [queued, running, paused, failed, review] }
             detail: { type: string }
-            episodes: { type: integer }
-            title_id: { type: integer }
-            coverage: { type: object }
     Tag:
       type: object
       properties:

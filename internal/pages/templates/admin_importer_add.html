@@ -2,7 +2,7 @@
 {{if not .Editing}}{{if .Advanced}}{{template "addtabs" "advanced"}}{{else}}{{template "addtabs" "quick"}}{{end}}{{end}}
 {{if not .Advanced}}
 <form method="post" action="/admin/importer/quick">{{template "csrf" .CSRF}}
-<label class="field"><span class="label">Co chceš v katalogu <span class="req" aria-hidden="true">*</span></span><textarea name="names" rows="4" placeholder="Pan Karton (seriál)&#10;Můj soused Totoro" required></textarea><span class="hint">Jeden název na řádek. Seriál označ na konci „(seriál)“, jinak se bere film.</span></label>
+<label class="field"><span class="label">Odkazy na filmy a seriály <span class="req" aria-hidden="true">*</span></span><textarea name="names" rows="5" placeholder="https://www.csfd.cz/film/1479566-ctyrlistek/&#10;https://www.themoviedb.org/tv/66222-mikulasovy-patalie" required></textarea><span class="hint">Jeden odkaz na řádek, z csfd.cz (stránka filmu nebo seriálu) nebo z themoviedb.org (potřebuje klíč k TMDB). Z odkazu se vezme druh, název, rok, další názvy a u seriálu počty dílů, a odkaz se u titulu uchová jako zdroj. Půjde i obyčejný název (seriál označ na konci „(seriál)“, jinak se bere film), ale to hledá hůř.</span></label>
 <div class="actions"><button class="btn primary" type="submit">Přidat a zpracovat</button></div>
 </form>{{else}}
 <form method="post" action="/admin/importer/save">{{template "csrf" .CSRF}}
@@ -13,7 +13,7 @@
 </div>
 <div class="row2">
 <label class="field"><span class="label">Název v katalogu</span><input type="text" name="title" value="{{.Form.Title}}"><span class="hint">Prázdné = stejný jako název k hledání.</span></label>
-<label class="field"><span class="label">Kde hledat</span><select name="source"><option value=""{{if eq .Form.Source ""}} selected{{end}}>DAFilms, pak přehraj.to</option><option value="dafilms"{{if eq .Form.Source "dafilms"}} selected{{end}}>Jen DAFilms</option><option value="prehraj"{{if eq .Form.Source "prehraj"}} selected{{end}}>Jen přehraj.to</option></select></label>
+<label class="field"><span class="label">Kde hledat</span><select name="source"><option value=""{{if eq .Form.Source ""}} selected{{end}}>přehraj.to, pak DAFilms</option><option value="dafilms"{{if eq .Form.Source "dafilms"}} selected{{end}}>Jen DAFilms</option><option value="prehraj"{{if eq .Form.Source "prehraj"}} selected{{end}}>Jen přehraj.to</option></select></label>
 </div>
 <div class="row2">
 <label class="field"><span class="label">Další názvy (čárkou)</span><input type="text" name="aka" value="{{.Form.Aka}}"></label>
@@ -34,13 +34,13 @@
 <label class="field"><span class="label">Kolekce</span><input type="text" name="collection" value="{{.Form.Collection}}"><span class="hint">Jedna dlaždice pro víc titulů, např. „Hajao Mijazaki“.</span></label>
 <label class="field"><span class="label">Popis</span><textarea name="desc" rows="2">{{.Form.Desc}}</textarea></label>
 <label class="check"><input type="checkbox" name="dub"{{if .Form.Dub}} checked{{end}}> Upřednostnit a označit jako dabing</label>
-<label class="check"><input type="checkbox" name="queue" checked> Hned zařadit do zpracování</label>
 <ul class="hint"><li>U filmů zadej rok a nejmenší délku, jinak se může spárovat krátký film stejného jména.</li><li>Seriál vznikne, jen když se najde víc dílů.</li></ul>
-<div class="actions"><button class="btn primary" type="submit">Uložit</button>{{if .Editing}}<a class="btn" href="/admin/importer">Zrušit</a><a class="btn danger push" href="/admin/importer/delete?key={{.Form.OldKey}}">Odebrat ze seznamu</a>{{end}}</div>
+<div class="actions"><button class="btn primary" type="submit">Uložit</button>{{if .Editing}}<a class="btn" href="/admin/importer">Zrušit</a><a class="btn danger push" href="/admin/importer/delete?key={{.Form.OldKey}}">Odebrat z fronty</a>{{end}}</div>
 </form>
 
 <h2>Seznam jako YAML</h2>
+<p class="hint">Každá položka se zařadí do fronty. Stáhnout jde to, co ve frontě zrovna je (čeká, běží nebo selhalo).</p>
 <form method="post" action="/admin/importer/yaml">{{template "csrf" .CSRF}}
-<label class="field"><span class="label">Vložit seznam (přidá položky, stejný název se přepíše)</span><textarea name="yaml" rows="6" placeholder="- {name: Můj soused Totoro, kind: film, year: 1988, dub: true, min_min: 60}"></textarea></label>
-<div class="actions"><button class="btn" type="submit">Načíst</button><a class="btn" href="/admin/importer/export.yaml">Stáhnout seznam (YAML)</a></div>
+<label class="field"><span class="label">Vložit seznam (každá položka se zařadí do fronty)</span><textarea name="yaml" rows="6" placeholder="- {name: Můj soused Totoro, kind: film, year: 1988, dub: true, min_min: 60}"></textarea></label>
+<div class="actions"><button class="btn" type="submit">Načíst</button><a class="btn" href="/admin/importer/export.yaml">Stáhnout frontu (YAML)</a></div>
 </form>{{end}}{{end}}

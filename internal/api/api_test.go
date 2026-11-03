@@ -149,7 +149,7 @@ func TestSecurityHeaders(t *testing.T) {
 	w := e.doAs("", "GET", "/healthz", nil)
 	assert.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
 	assert.Equal(t, "no-referrer", w.Header().Get("Referrer-Policy"))
-	assert.Equal(t, "default-src 'self'; img-src 'self' data:", w.Header().Get("Content-Security-Policy"))
+	assert.Equal(t, "default-src 'self'; img-src 'self' data: https://thumb.prehrajto.cz; media-src 'self' https://*.premiumcdn.net", w.Header().Get("Content-Security-Policy"))
 }
 
 func TestCreateFilmAndDerivedSource(t *testing.T) {

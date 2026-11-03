@@ -16,6 +16,14 @@ type loginPageData struct {
 }
 
 func (p *Pages) loginPage(w http.ResponseWriter, r *http.Request) {
+	if p.Auth.Open() {
+		http.Redirect(w, r, "/admin/titles", http.StatusSeeOther)
+		return
+	}
+	if p.Auth.SetupNeeded() {
+		http.Redirect(w, r, "/admin/setup", http.StatusSeeOther)
+		return
+	}
 	if p.Auth.Check(r) == auth.Session {
 		http.Redirect(w, r, "/admin/titles", http.StatusSeeOther)
 		return
@@ -32,7 +40,7 @@ func (p *Pages) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	id, err := p.Auth.Login(auth.ClientIP(r), r.PostFormValue("pin"))
 	switch {
 	case err == nil:
-		http.SetCookie(w, auth.Cookie(id))
+		http.SetCookie(w, p.Auth.Cookie(id))
 		http.Redirect(w, r, "/admin/titles", http.StatusSeeOther)
 	case errors.Is(err, auth.ErrRateLimited):
 		p.render(w, http.StatusTooManyRequests, "admin_login.html", loginPageData{adminBase: adminBase{Title: "Přihlášení", Theme: p.Catalog.Settings().Theme}, Message: "Příliš mnoho pokusů, zkus to později"})

@@ -15,6 +15,8 @@ import (
 	"katalog/internal/db"
 	"katalog/internal/importer"
 	"katalog/internal/media"
+	"katalog/internal/playback"
+	"katalog/internal/settings"
 	"katalog/internal/web"
 )
 
@@ -30,6 +32,9 @@ type Server struct {
 
 	pages    Mounter
 	importer *importer.Service
+	videos   Videos
+	settings *settings.Manager
+	playback *playback.Tracker
 
 	reloadMu sync.Mutex
 }
@@ -85,6 +90,7 @@ func (s *Server) Routes() []Route {
 	return []Route{
 		{"GET", "/healthz", false, s.healthz},
 		{"GET", "/media/{file}", false, s.serveMedia},
+		{"GET", "/video/{file}", false, s.serveVideo},
 		{"GET", v + "/openapi.yaml", false, s.openapi},
 		{"GET", v + "/titles", false, s.listTitles},
 		{"GET", v + "/titles/{id}", false, s.getTitle},
@@ -96,10 +102,15 @@ func (s *Server) Routes() []Route {
 		{"GET", v + "/tags", false, s.listTags},
 		{"GET", v + "/settings", false, s.getSettings},
 		{"GET", v + "/wanted", true, s.listWanted},
+		{"GET", v + "/importer/log", true, s.importerLog},
+		{"GET", v + "/tmdb/search", true, s.tmdbSearch},
+		{"GET", v + "/config", true, s.getConfig},
 
 		{"POST", v + "/titles", true, s.createTitle},
 		{"PATCH", v + "/titles/{id}", true, s.patchTitle},
 		{"DELETE", v + "/titles/{id}", true, s.deleteTitle},
+		{"POST", v + "/titles/{id}/download", true, s.startDownload},
+		{"DELETE", v + "/titles/{id}/download", true, s.stopDownload},
 		{"POST", v + "/titles/{id}/seasons", true, s.addSeason},
 		{"PATCH", v + "/seasons/{id}", true, s.patchSeason},
 		{"DELETE", v + "/seasons/{id}", true, s.deleteSeason},
@@ -118,6 +129,9 @@ func (s *Server) Routes() []Route {
 		{"GET", v + "/rescan", true, s.rescanStatus},
 		{"POST", v + "/rescan", true, s.startRescan},
 		{"PATCH", v + "/settings", true, s.patchSettings},
+		{"PATCH", v + "/config", true, s.patchConfig},
+		{"POST", v + "/config/reload", true, s.reloadConfig},
+		{"POST", v + "/restart", true, s.restartServer},
 		{"GET", v + "/admin/stats", true, s.stats},
 		{"GET", v + "/admin/backup", true, s.backup},
 

@@ -28,7 +28,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	id, err := s.auth.Login(auth.ClientIP(r), body.PIN)
 	switch err {
 	case nil:
-		http.SetCookie(w, auth.Cookie(id))
+		http.SetCookie(w, s.auth.Cookie(id))
 		w.WriteHeader(http.StatusNoContent)
 	case auth.ErrRateLimited:
 		writeErrorf(w, http.StatusTooManyRequests, "rate_limited", "Příliš mnoho pokusů, zkus to později.")
@@ -40,7 +40,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	s.auth.Logout(auth.SessionID(r))
+	s.auth.Logout(s.auth.SessionOf(r))
 	http.SetCookie(w, auth.ClearCookie())
 	w.WriteHeader(http.StatusNoContent)
 }

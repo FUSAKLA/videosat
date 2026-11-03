@@ -1,6 +1,7 @@
 {{define "csrf"}}<input type="hidden" name="_csrf" value="{{.}}">{{end}}
 {{define "content"}}{{end}}
 {{define "addtabs"}}<nav class="tabs" aria-label="Způsob přidání"><a href="/admin/importer/add"{{if eq . "quick"}} class="on" aria-current="page"{{end}}>Rychle</a><a href="/admin/importer/add?tab=advanced"{{if eq . "advanced"}} class="on" aria-current="page"{{end}}>Podrobně</a><a href="/admin/titles/new"{{if eq . "manual"}} class="on" aria-current="page"{{end}}>Ručně</a></nav>{{end}}
+{{define "queuetabs"}}<nav class="tabs" aria-label="Fronta"><a href="/admin/importer"{{if eq .Tab "import"}} class="on" aria-current="page"{{end}}>Import titulů</a><a href="/admin/downloads"{{if eq .Tab "downloads"}} class="on" aria-current="page"{{end}}>Stahování videí</a></nav>{{end}}
 {{define "base"}}<!doctype html>
 <html lang="cs" data-theme="{{.Theme}}">
 <head>
@@ -15,9 +16,10 @@
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="/css/tokens.css">
 <link rel="stylesheet" href="/css/admin.css">
+{{block "headextra" .}}{{end}}
 {{if .Background}}<link rel="stylesheet" href="/bg.css">{{end}}
 </head>
-<body{{if .Background}} class="has-bg"{{end}}>
+<body class="page-{{.Active}}{{if .Background}} has-bg{{end}}">
 {{if .Nav}}<nav class="nav" aria-label="Administrace"><a class="to-catalog" href="/">Katalog</a>{{range .Nav}}<a href="{{.Href}}"{{if eq .Key $.Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>{{end}}
 <form method="post" action="/admin/logout">{{template "csrf" .CSRF}}<button type="submit">Odhlásit</button></form></nav>{{end}}
 <main>
@@ -26,6 +28,7 @@
 {{template "content" .}}
 </main>
 <script src="/js/toc.js"></script>
+<script src="/js/validate.js"></script>
 <script src="/js/menu.js"></script>
 <script src="/js/pwa.js"></script>
 {{block "scripts" .}}{{end}}

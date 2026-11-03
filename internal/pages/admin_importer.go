@@ -2,12 +2,15 @@ package pages
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"katalog/internal/importer"
+	"katalog/internal/importer/csfd"
 	"katalog/internal/importer/prehraj"
+	"katalog/internal/importer/tmdb"
 )
 
 // importerForm is the form for one entry of the wanted list.
@@ -27,6 +30,8 @@ type importerData struct {
 	CanDirectors bool
 	// Advanced: the tab with the detailed form and YAML (always on when an item is edited)
 	Advanced bool
+	// CanDownload: local videos are on, so the queue page has the tab of the downloads
+	CanDownload bool
 }
 
 func formFromWanted(w importer.Wanted) importerForm {
@@ -89,18 +94,18 @@ func (p *Pages) importerPage(w http.ResponseWriter, r *http.Request, sid string)
 	if p.importerOff(w, r, sid) {
 		return
 	}
-	d := importerData{adminBase: p.base(r, sid, "Fronta", "importer"), Form: importerForm{Kind: "film"}, CanDirectors: p.Importer.CanLookupDirectors()}
+	d := importerData{CanDownload: p.videosOn(), adminBase: p.base(r, sid, "Fronta", "importer"), Form: importerForm{Kind: "film"}, CanDirectors: p.Importer.CanLookupDirectors()}
 	p.render(w, http.StatusOK, "admin_importer.html", d)
 }
 
-// importerAddPage is the page for adding to (and editing) the wanted list.
+// importerAddPage is the page for adding to the queue of imports (and for editing a title in it).
 func (p *Pages) importerAddPage(w http.ResponseWriter, r *http.Request, sid string) {
 	if p.importerOff(w, r, sid) {
 		return
 	}
-	d := importerData{adminBase: p.base(r, sid, "Přidat do seznamu", "importer-add"), Form: importerForm{Kind: "film"}}
+	d := importerData{adminBase: p.base(r, sid, "Přidat titul", "importer-add"), Form: importerForm{Kind: "film"}}
 	if key := r.URL.Query().Get("edit"); key != "" {
-		if wnt, ok := p.Importer.Wanted().Find(key); ok {
+		if wnt, ok := p.Importer.WantedOf(key); ok {
 			d.Form, d.Editing = formFromWanted(wnt), true
 		}
 	}
@@ -127,56 +132,64 @@ func (p *Pages) importerSave(w http.ResponseWriter, r *http.Request, sid string)
 		redirectErr(w, r, "/admin/importer/add", msg)
 		return
 	}
-	saved, err := p.Importer.Wanted().Save(r.Context(), r.PostFormValue("old_key"), wnt)
-	if err != nil {
+	if _, err := p.Importer.ReplaceImport(r.PostFormValue("old_key"), wnt); err != nil {
+		if errors.Is(err, importer.ErrBusy) {
+			redirectErr(w, r, "/admin/importer/add", "Titul se právě importuje, zkus to za chvíli.")
+			return
+		}
 		redirectErr(w, r, "/admin/importer/add", err.Error())
 		return
 	}
-	if r.PostFormValue("queue") != "" {
-		p.Importer.Reprocess([]string{saved.Key()}, false)
-	}
-	redirectOK(w, r, "/admin/importer", "Uloženo")
+	redirectOK(w, r, "/admin/importer", "Zařazeno do fronty")
 }
 
-// parseQuickList reads the simple add form: one title per line, "(seriál)" at the end marks a series, anything else is a film.
-func parseQuickList(text string) []importer.Wanted {
-	var out []importer.Wanted
-	for _, line := range strings.Split(text, "\n") {
-		line, kind := strings.TrimSpace(line), "film"
-		for _, m := range []struct{ suffix, kind string }{{"(seriál)", "series"}, {"(serial)", "series"}, {"(film)", "film"}} {
-			if strings.HasSuffix(strings.ToLower(line), m.suffix) {
-				line, kind = strings.TrimSpace(line[:len(line)-len(m.suffix)]), m.kind
-				break
-			}
-		}
-		if line != "" {
-			out = append(out, importer.Wanted{Want: prehraj.Want{Name: line, Kind: kind}})
-		}
-	}
-	return out
-}
-
-// importerQuick adds the titles of the simple form to the wanted list and queues them right away.
+// importerQuick queues an import for every line of the simple form. A line is the address of the
+// title on TMDB (the best way: the name, kind, year and other names are then exact and the link to the source is kept) or just
+// a name ("(seriál)" at the end marks a series).
 func (p *Pages) importerQuick(w http.ResponseWriter, r *http.Request, sid string) {
 	if p.importerOff(w, r, sid) {
 		return
 	}
-	list := parseQuickList(r.PostFormValue("names"))
-	if len(list) == 0 {
-		redirectErr(w, r, "/admin/importer/add", "Napiš aspoň jeden název.")
+	text := r.PostFormValue("names")
+	if strings.TrimSpace(text) == "" {
+		redirectErr(w, r, "/admin/importer/add", "Vlož aspoň jeden odkaz nebo název.")
 		return
 	}
-	var keys []string
-	for _, wnt := range list {
-		saved, err := p.Importer.Wanted().Save(r.Context(), "", wnt)
-		if err != nil {
-			redirectErr(w, r, "/admin/importer/add", err.Error())
-			return
+	var added int
+	var failed []string
+	for _, res := range p.Importer.AddLines(r.Context(), text, true) {
+		if res.Error != "" {
+			failed = append(failed, linkProblem(res))
+		} else {
+			added++
 		}
-		keys = append(keys, saved.Key())
 	}
-	p.Importer.Reprocess(keys, false)
-	redirectOK(w, r, "/admin/importer", "Přidáno a zařazeno: "+strconv.Itoa(len(keys)))
+	if len(failed) > 0 {
+		msg := "Nepřidáno: " + strings.Join(failed, "; ")
+		if added > 0 {
+			msg = "Přidáno " + strconv.Itoa(added) + ". " + msg
+		}
+		redirectErr(w, r, "/admin/importer/add", msg)
+		return
+	}
+	redirectOK(w, r, "/admin/importer", "Přidáno a zařazeno: "+strconv.Itoa(added))
+}
+
+// linkProblem says in Czech what is wrong with a line of the list; the lower layer returns English errors.
+func linkProblem(r importer.LinkResult) string {
+	switch {
+	case errors.Is(r.Err, importer.ErrNoTMDB):
+		return r.Line + ": chybí klíč k TMDB (KATALOG_TMDB_KEY)"
+	case errors.Is(r.Err, importer.ErrNotOnCSFD), errors.Is(r.Err, csfd.ErrNotPage):
+		return r.Line + ": není to stránka filmu ani seriálu na csfd.cz"
+	case errors.Is(r.Err, csfd.ErrNoData):
+		return r.Line + ": stránku ČSFD se nepodařilo přečíst (možná se změnila)"
+	case errors.Is(r.Err, tmdb.ErrNotRef):
+		return r.Line + ": není to odkaz na film ani seriál na themoviedb.org"
+	case errors.Is(r.Err, importer.ErrNotOnTMDB):
+		return r.Line + ": na TMDB takový titul není"
+	}
+	return r.Error
 }
 
 // importerRescan starts the check of the links (all titles, or the ones in the title fields) in the background.
@@ -191,8 +204,8 @@ func (p *Pages) importerRescan(w http.ResponseWriter, r *http.Request, sid strin
 		}
 	}
 	do := r.PostFormValue("do")
-	if do != "links" && do != "images" && do != "metadata" {
-		do = "links"
+	if do != importer.TaskLinks && do != importer.TaskImages && do != importer.TaskMetadata && do != importer.TaskPrehraj {
+		do = importer.TaskLinks
 	}
 	back := "/admin/titles"
 	if q := r.PostFormValue("back"); strings.HasPrefix(q, "?") {
@@ -201,11 +214,34 @@ func (p *Pages) importerRescan(w http.ResponseWriter, r *http.Request, sid strin
 	if len(ids) == 1 && r.PostFormValue("back") == "" {
 		back = "/admin/titles/" + strconv.FormatInt(ids[0], 10)
 	}
-	if !p.Importer.StartRescan(importer.RescanOptions{TitleIDs: ids, Links: do == "links", Images: do == "images", Metadata: do == "metadata"}) {
-		redirectErr(w, r, back, "Kontrola už běží.")
+	n, err := p.Importer.EnqueueTasks(r.Context(), []string{do}, ids)
+	if err != nil {
+		p.serverError(w, r, sid, err)
 		return
 	}
-	redirectOK(w, r, back, "Kontrola odkazů běží na pozadí, výsledek je na stránce Tituly")
+	if n == 0 {
+		redirectOK(w, r, back, "Tyto úlohy už ve frontě jsou")
+		return
+	}
+	redirectOK(w, r, back, "Zařazeno úloh: "+strconv.Itoa(n)+". Průběh a případné chyby jsou ve Frontě.")
+}
+
+// importerTasksRetry queues tasks that failed (or need a look) again; importerTasksDismiss removes them from the list.
+func (p *Pages) importerTasksRetry(w http.ResponseWriter, r *http.Request, sid string) {
+	p.taskAction(w, r, p.Importer.RetryTasks)
+}
+
+func (p *Pages) importerTasksDismiss(w http.ResponseWriter, r *http.Request, sid string) {
+	p.taskAction(w, r, p.Importer.DismissTasks)
+}
+
+func (p *Pages) taskAction(w http.ResponseWriter, r *http.Request, do func([]string) int) {
+	if p.Importer == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]int{"n": do(r.PostForm["ids"])})
 }
 
 func (p *Pages) importerDeleteConfirm(w http.ResponseWriter, r *http.Request, sid string) {
@@ -213,64 +249,35 @@ func (p *Pages) importerDeleteConfirm(w http.ResponseWriter, r *http.Request, si
 		return
 	}
 	key := r.URL.Query().Get("key")
-	wnt, ok := p.Importer.Wanted().Find(key)
+	wnt, ok := p.Importer.WantedOf(key)
 	if !ok {
 		p.notFound(w, r, sid)
 		return
 	}
-	p.confirm(w, r, sid, "Odebrat „"+wnt.DisplayName()+"“ ze seznamu? To, co už je v katalogu, zůstane.", "/admin/importer/delete", "/admin/importer", [2]string{"key", key})
+	p.confirm(w, r, sid, "Odebrat „"+wnt.DisplayName()+"“ z fronty? To, co už je v katalogu, zůstane.", "/admin/importer/delete", "/admin/importer", [2]string{"key", key})
 }
 
 func (p *Pages) importerDelete(w http.ResponseWriter, r *http.Request, sid string) {
 	if p.importerOff(w, r, sid) {
 		return
 	}
-	if keys := r.PostForm["keys"]; len(keys) > 0 { // the selection of the queue page (it asks first and shows the answer itself)
-		n := 0
-		for _, k := range keys {
-			if p.Importer.Wanted().Delete(r.Context(), k) == nil {
-				n++
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]int{"deleted": n})
+	if !p.Importer.DismissImport(r.PostFormValue("key")) {
+		redirectErr(w, r, "/admin/importer", "Položku nejde odebrat (neexistuje, nebo se právě importuje).")
 		return
 	}
-	err := p.Importer.Wanted().Delete(r.Context(), r.PostFormValue("key"))
-	p.writeResult(w, r, sid, err, "/admin/importer", "Odebráno")
+	redirectOK(w, r, "/admin/importer", "Odebráno")
 }
 
-// importerProcess queues the selected titles (the page sends it with fetch and shows the answer).
-func (p *Pages) importerProcess(w http.ResponseWriter, r *http.Request, sid string) {
-	if p.Importer == nil {
-		http.NotFound(w, r)
-		return
-	}
-	var queued, skipped int
-	if r.PostFormValue("all") != "" {
-		queued = p.Importer.EnqueueUnfinished()
-	} else {
-		queued, skipped = p.Importer.Reprocess(r.PostForm["keys"], r.PostFormValue("fresh") != "")
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]int{"queued": queued, "skipped": skipped})
-}
-
-// importerPause takes the selected titles off the queue (the page sends it with fetch and shows the answer).
-func (p *Pages) importerPause(w http.ResponseWriter, r *http.Request, sid string) {
-	if p.Importer == nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]int{"paused": p.Importer.Pause(r.PostForm["keys"])})
+// importerTasksPause takes the selected tasks that wait for their turn off the queue (the page sends it with fetch).
+func (p *Pages) importerTasksPause(w http.ResponseWriter, r *http.Request, sid string) {
+	p.taskAction(w, r, p.Importer.PauseTasks)
 }
 
 func (p *Pages) importerImportYAML(w http.ResponseWriter, r *http.Request, sid string) {
 	if p.importerOff(w, r, sid) {
 		return
 	}
-	n, err := p.Importer.Wanted().ImportYAML(r.Context(), r.PostFormValue("yaml"))
+	n, err := p.Importer.ImportYAML(r.PostFormValue("yaml"))
 	if err != nil {
 		redirectErr(w, r, "/admin/importer/add", "Seznam se nepodařilo načíst: "+err.Error())
 		return
@@ -283,12 +290,12 @@ func (p *Pages) importerExportYAML(w http.ResponseWriter, r *http.Request, sid s
 		http.NotFound(w, r)
 		return
 	}
-	text, err := p.Importer.Wanted().ExportYAML()
+	text, err := p.Importer.ExportYAML()
 	if err != nil {
 		p.serverError(w, r, sid, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="wanted.yaml"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="queue.yaml"`)
 	_, _ = w.Write([]byte(text))
 }

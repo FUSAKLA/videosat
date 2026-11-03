@@ -1,0 +1,8 @@
+{{define "content"}}<form class="login" method="post" action="/admin/setup">
+<h1>Katalog – první spuštění</h1>
+<p>Nastav PIN administrace. Kdo stránku otevře první, nastaví ho, tak to udělej hned. Podle tohoto PINu se pak přihlašuje do administrace.</p>
+<label class="field"><span class="label">PIN (aspoň {{.PINMin}} znaků)</span><input type="password" name="pin" autocomplete="new-password" minlength="{{.PINMin}}" required autofocus></label>
+<label class="field"><span class="label">PIN znovu</span><input type="password" name="again" autocomplete="new-password" minlength="{{.PINMin}}" required data-match="pin" data-msg="PINy se neshodují."></label>
+{{if .Message}}<div class="error">{{.Message}}</div>{{end}}
+<div class="actions"><button class="btn primary" type="submit">Nastavit a pokračovat</button></div>
+</form>{{end}}

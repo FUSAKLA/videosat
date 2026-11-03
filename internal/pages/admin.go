@@ -45,11 +45,33 @@ type adminHandler func(w http.ResponseWriter, r *http.Request, sid string)
 
 func (p *Pages) guard(h adminHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if p.Auth.Check(r) != auth.Session && p.Auth.Open() {
+			// the login is switched off: a session is opened for the visitor so that the forms have their CSRF token
+			id, err := p.Auth.StartSession()
+			if err != nil {
+				http.Error(w, "Interní chyba serveru.", http.StatusInternalServerError)
+				return
+			}
+			cookie := p.Auth.Cookie(id)
+			http.SetCookie(w, cookie)
+			old := r.Cookies() // a stale session cookie must not hide the new one
+			r.Header.Del("Cookie")
+			for _, c := range old {
+				if c.Name != auth.CookieName {
+					r.AddCookie(c)
+				}
+			}
+			r.AddCookie(cookie)
+		}
 		if p.Auth.Check(r) != auth.Session {
+			if p.Auth.SetupNeeded() {
+				http.Redirect(w, r, "/admin/setup", http.StatusSeeOther)
+				return
+			}
 			http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
 			return
 		}
-		sid := auth.SessionID(r)
+		sid := p.Auth.SessionOf(r)
 		if r.Method == http.MethodPost {
 			limit := p.Cfg.MaxUploadBytes() + formMemory
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -137,6 +159,8 @@ func (p *Pages) mountAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/titles", http.StatusSeeOther)
 	})
+	mux.HandleFunc("GET /admin/setup", p.setupPage)
+	mux.HandleFunc("POST /admin/setup", p.setupSubmit)
 	mux.HandleFunc("GET /admin/login", p.loginPage)
 	mux.HandleFunc("POST /admin/login", p.loginSubmit)
 	mux.HandleFunc("POST /admin/logout", p.guard(p.logout))
@@ -182,10 +206,28 @@ func (p *Pages) mountAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/importer/rescan", p.guard(p.importerRescan))
 	mux.HandleFunc("GET /admin/importer/delete", p.guard(p.importerDeleteConfirm))
 	mux.HandleFunc("POST /admin/importer/delete", p.guard(p.importerDelete))
-	mux.HandleFunc("POST /admin/importer/pause", p.guard(p.importerPause))
-	mux.HandleFunc("POST /admin/importer/process", p.guard(p.importerProcess))
+	mux.HandleFunc("POST /admin/importer/tasks/pause", p.guard(p.importerTasksPause))
+	mux.HandleFunc("POST /admin/importer/tasks/retry", p.guard(p.importerTasksRetry))
+	mux.HandleFunc("POST /admin/importer/tasks/dismiss", p.guard(p.importerTasksDismiss))
 	mux.HandleFunc("POST /admin/importer/yaml", p.guard(p.importerImportYAML))
 	mux.HandleFunc("GET /admin/importer/export.yaml", p.guard(p.importerExportYAML))
+	mux.HandleFunc("GET /admin/downloads", p.guard(p.downloadsPage))
+	mux.HandleFunc("POST /admin/downloads/start", p.guard(p.downloadsStart))
+	mux.HandleFunc("POST /admin/downloads/stop", p.guard(p.downloadsStop))
+	mux.HandleFunc("GET /admin/downloads/delete", p.guard(p.downloadsDeleteConfirm))
+	mux.HandleFunc("POST /admin/downloads/delete", p.guard(p.downloadsDelete))
 	mux.HandleFunc("GET /admin/settings", p.guard(p.settingsPage))
+	mux.HandleFunc("GET /admin/settings/check", p.guard(p.settingsCheck))
+	mux.HandleFunc("GET /admin/settings/{section}", p.guard(p.settingsPage))
 	mux.HandleFunc("POST /admin/settings", p.guard(p.settingsSave))
+	mux.HandleFunc("POST /admin/settings/video", p.guard(p.settingsVideo))
+	mux.HandleFunc("POST /admin/settings/server", p.guard(p.settingsServer))
+	mux.HandleFunc("POST /admin/settings/reload", p.guard(p.settingsReload))
+	mux.HandleFunc("POST /admin/settings/restart", p.guard(p.settingsRestart))
+	mux.HandleFunc("POST /admin/settings/tmdb", p.guard(p.settingsTMDB))
+	mux.HandleFunc("POST /admin/settings/pin", p.guard(p.settingsPIN))
+	mux.HandleFunc("POST /admin/settings/open", p.guard(p.settingsOpen))
+	mux.HandleFunc("POST /admin/settings/api-open", p.guard(p.settingsAPIOpen))
+	mux.HandleFunc("GET /admin/settings/token", p.guard(p.settingsTokenConfirm))
+	mux.HandleFunc("POST /admin/settings/token", p.guard(p.settingsToken))
 }

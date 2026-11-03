@@ -22,6 +22,7 @@ type titleRow struct {
 	Tags    []string
 	Colls   []string // the collections of the title (without the automatic ones)
 	Info    string
+	Saved   string // "Uloženo 3/12": how many of its videos are stored locally (empty without local videos)
 	Poster  string
 	Missing string // what the title lacks ("plakát, preview"), empty when complete
 }
@@ -32,6 +33,7 @@ type titlesPageData struct {
 	Rows    []titleRow
 	// CanRescan: the importer runs, so the links can be checked; CanDirectors: a TMDB key is set
 	CanRescan, CanDirectors bool
+	CanDownload             bool   // local videos are on: the bulk actions of the downloading
 	HasVideos               bool   // the type filter offers videos only when there are some
 	Back                    string // the query of this page, to come back to after a bulk action
 }
@@ -40,6 +42,15 @@ func (p *Pages) titlesList(w http.ResponseWriter, r *http.Request, sid string) {
 	q := r.URL.Query()
 	d := titlesPageData{adminBase: p.base(r, sid, "Tituly", "titles"), Q: strings.TrimSpace(q.Get("q")), Type: q.Get("type"), CanRescan: p.Importer != nil}
 	d.CanDirectors = d.CanRescan && p.Importer.CanLookupDirectors()
+	d.CanDownload = p.videosOn()
+	var local map[int64]db.LocalSummary
+	if d.CanDownload {
+		var err error
+		if local, err = p.Store.LocalSummaries(r.Context()); err != nil {
+			p.serverError(w, r, sid, err)
+			return
+		}
+	}
 	d.HasVideos = slices.ContainsFunc(p.Catalog.Snapshot().List(catalog.Query{Type: model.TypeVideo}), func(*catalog.Item) bool { return true })
 	d.Back = "?" + r.URL.RawQuery
 	for _, it := range p.Catalog.Snapshot().List(catalog.Query{Q: d.Q, Type: d.Type, Sort: "name"}) {
@@ -51,6 +62,12 @@ func (p *Pages) titlesList(w http.ResponseWriter, r *http.Request, sid string) {
 		}
 		if it.PosterFile != nil {
 			row.Poster = "/media/" + *it.PosterFile
+		}
+		if l, ok := local[it.ID]; ok {
+			row.Saved = "Uloženo " + strconv.Itoa(l.Done) + "/" + strconv.Itoa(l.Total)
+			if l.Failed > 0 {
+				row.Saved += ", chyb " + strconv.Itoa(l.Failed)
+			}
 		}
 		row.Missing = strings.Join(missingParts(it), ", ")
 		d.Rows = append(d.Rows, row)
@@ -152,6 +169,10 @@ type titleEditData struct {
 	Limits                  map[string]string
 	Collections             []string // the existing collections (suggestions)
 	Types                   []Btn
+	// the local video of the title (shown when local videos are on)
+	CanDownload bool
+	DL          db.LocalSummary
+	DLOn        bool
 }
 
 // titleMediaFiles are the images of a title of the given kind: its own and those of its episodes, the chosen one first.
@@ -299,6 +320,17 @@ func (p *Pages) titleEdit(w http.ResponseWriter, r *http.Request, sid string) {
 		d.Source = ""
 	}
 	d.Seasons = seasonViews(t)
+	if d.CanDownload = p.videosOn() && (t.URL != nil || t.Type == model.TypeSeries); d.CanDownload {
+		sum, err := p.Store.LocalSummaries(r.Context())
+		if err == nil {
+			d.DL = sum[id]
+			d.DLOn, err = p.Store.DownloadOn(r.Context(), id)
+		}
+		if err != nil {
+			p.serverError(w, r, sid, err)
+			return
+		}
+	}
 	p.render(w, http.StatusOK, "admin_title.html", d)
 }
 
