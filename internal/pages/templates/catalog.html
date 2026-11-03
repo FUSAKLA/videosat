@@ -5,19 +5,23 @@
 <div class="bar chips-bar"><div class="group">{{template "btn" .Reset}}{{range .Durs}}{{template "btn" .}}{{end}}<span class="sep"></span><div class="tag-chips">{{range .TagChips}}{{template "btn" .}}{{end}}</div>{{if .HasMoreTags}}{{template "btn" .MoreTags}}{{end}}</div></div>
 </header>{{end}}
 {{define "main"}}{{if .Message}}<main class="state"><p>{{.Message}}</p>{{with .MessageBtn}}{{template "btn" .}}{{end}}</main>
-{{else if .List}}<main class="list {{.GridClass}}">
+{{else if .List}}<div class="li-head" aria-hidden="true"><span></span><span>Název</span><span>Typ</span><span>Rozsah</span><span>Jazyk</span><span>ČSFD</span><span>Průběh</span><span></span></div>
+<main class="list clist {{.GridClass}}">
 {{range .Tiles}}<div class="li"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
 <a class="card-link" href="{{.Detail}}"{{if .External}} rel="noopener noreferrer"{{end}} aria-label="{{if .External}}Přehrát {{end}}{{.Name}}"></a>
 <div class="li-box"><div class="li-thumb{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}</div>
-<div class="li-main"><span class="li-name">{{if .Pinned}}{{template "pin"}}{{end}}{{.Name}}</span><span class="li-meta">{{.Meta}}</span></div>
-{{template "src" .Src}}{{with .Badge}}<span class="badge {{.Class}}" title="{{.Text}}">{{.Short}}</span>{{end}}{{if .External}}<span class="tile-play is-indicator">{{template "play"}}</span>{{else if .Play}}<a class="tile-play" href="{{.Play}}" rel="noopener noreferrer" aria-label="{{.PlayLabel}}">{{template "play"}}</a>{{else}}<span class="li-end"></span>{{end}}</div>
+<span class="li-name">{{if .Pinned}}{{template "pin"}}{{end}}{{.Name}}</span>
+<span class="li-col">{{.Type}}</span><span class="li-col">{{.Range}}</span><span class="li-col">{{if .Lang}}{{.Lang}}{{else}}–{{end}}</span>
+<span class="li-col li-score">{{with .Badge}}<span title="{{.Text}}">{{.Short}}</span>{{end}}</span>
+<span class="li-prog">{{if .Watch}}<progress class="watch" max="100" value="{{.Watch}}" aria-label="Zhlédnuto {{.Watch}} %"></progress><span>{{.Watch}} %</span>{{end}}</span>
+{{if .External}}<span class="tile-play is-indicator">{{template "play"}}</span>{{else if .Play}}<a class="tile-play" href="{{.Play}}" rel="noopener noreferrer" aria-label="{{.PlayLabel}}">{{template "play"}}</a>{{else}}<span class="tile-play is-indicator" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path></svg></span>{{end}}</div>
 </div>
 {{end}}</main>
 {{else}}<main class="grid {{.GridClass}}">
-{{range .Tiles}}<div class="cell"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
+{{range .Tiles}}<div class="cell{{if .Stack}} stack{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
 <a class="card-link" href="{{.Detail}}"{{if .External}} rel="noopener noreferrer"{{end}} aria-label="{{if .External}}Přehrát {{end}}{{.Name}}"></a>
-<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}<div class="tags">{{if .Length}}<span class="len">{{.Length}}</span>{{end}}{{if .Pinned}}<span class="pin" title="Připnuto">{{template "pin"}}</span>{{end}}{{with .Badge}}<span class="badge {{.Class}}" title="{{.Text}}">{{.Short}}</span>{{end}}</div>{{if .Strip}}<div class="strip">{{if not .External}}{{template "stack"}}{{end}}<span>{{.Strip}}</span></div>{{end}}</div>
-<div class="cap"><div class="name">{{.Name}}</div><div class="metarow"><div class="meta">{{.GridMeta}}</div>{{template "src" .Src}}</div></div>
+<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}{{if .Strip}}<div class="strip">{{template "ticon" .Icon}}<b>{{.Strip}}</b>{{if .StripInfo}}<span>· {{.StripInfo}}</span>{{end}}</div>{{end}}{{if .Watch}}<progress class="watch" max="100" value="{{.Watch}}" aria-label="Zhlédnuto {{.Watch}} %"></progress>{{end}}</div>
+<div class="cap"><div class="name">{{if .Pinned}}{{template "pin"}}{{end}}{{.Name}}</div><div class="meta">{{if .Sub}}{{.Sub}}{{else}}&nbsp;{{end}}</div></div>
 {{if .Play}}<a class="tile-play" href="{{.Play}}" rel="noopener noreferrer" aria-label="{{.PlayLabel}}">{{template "play"}}</a>{{end}}
 </div>
 {{end}}</main>

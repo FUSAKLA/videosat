@@ -10,7 +10,8 @@ import (
 
 func init() { _ = mime.AddExtensionType(".webmanifest", "application/manifest+json") }
 
-const csp = "default-src 'self'; img-src 'self' data:"
+// img-src: the snapshots of přehraj.to that preview the seek bar of the player. media-src: the player of the catalog may load a video straight from the CDN of přehraj.to (KATALOG_STREAM).
+const csp = "default-src 'self'; img-src 'self' data: https://thumb.prehrajto.cz; media-src 'self' https://*.premiumcdn.net"
 
 // SecurityHeaders sets the security headers of all responses.
 func SecurityHeaders(next http.Handler) http.Handler {

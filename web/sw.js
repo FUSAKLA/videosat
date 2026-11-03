@@ -1,6 +1,6 @@
-/* Service worker (works only on https or localhost): keeps the static files (styles, scripts, icons) so that the app opens fast
-   and shows a short message offline. Pages are never cached: the state (filters, pins, the queue) must always come from the server. */
-var CACHE = 'katalog-static-v1';
+/* Service worker (works only on https or localhost): keeps the static files (styles, scripts, icons) so that the app still has its look
+   when the server is briefly unreachable and shows a short message offline. Pages are never cached: the state (filters, pins, the queue) must always come from the server. */
+var CACHE = 'katalog-static-v2'; // a new name drops the cache of the older worker
 var OFFLINE = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Katalog</title>' +
   '<body style="font:18px system-ui;background:#131316;color:#F1F1F3;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center">' +
   '<p>Katalog není dostupný.<br>Zkontroluj, že server běží a jsi na stejné síti.</p>';
@@ -19,12 +19,10 @@ function isStatic(url) {
 self.addEventListener('fetch', function (e) {
   var req = e.request, url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== self.location.origin) { return; }
-  if (isStatic(url)) { // from the cache, refreshed in the background
+  if (isStatic(url)) { // from the server (so a changed file is never one reload late), the cache only when the server is not reachable
     e.respondWith(caches.open(CACHE).then(function (cache) {
-      return cache.match(req).then(function (hit) {
-        var net = fetch(req).then(function (res) { if (res.ok) { cache.put(req, res.clone()); } return res; });
-        return hit || net;
-      });
+      return fetch(req).then(function (res) { if (res.ok) { cache.put(req, res.clone()); } return res; })
+        .catch(function () { return cache.match(req).then(function (hit) { return hit || Response.error(); }); });
     }));
   } else if (req.mode === 'navigate') {
     e.respondWith(fetch(req).catch(function () {

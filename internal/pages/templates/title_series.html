@@ -1,6 +1,7 @@
 {{define "head"}}<header class="head">
 <div class="bar"><div class="group fill"><a class="btn back" href="{{.Back}}">Zpět</a>{{template "search" .}}</div><div class="group">{{template "pinform" .}}<a class="btn icon" href="/admin/" title="Administrace" aria-label="Administrace">⚙</a></div></div>
-<div class="intro"><div class="intro-main"><h1>{{.Name}}</h1><div class="line">{{.Line}}{{if .Src.Key}} <span class="line-src">{{template "srcfull" .Src}}</span>{{end}}</div>{{template "csfd" .}}{{template "tmdb" .}}</div>{{if .Description}}<p class="desc">{{.Description}}</p>{{end}}</div>
+<div class="intro"><div class="intro-main"><h1>{{.Name}}</h1><div class="line">{{.Line}}{{if .Src.Key}} <span class="line-src">{{template "srcfull" .Src}}</span>{{end}}</div>{{template "csfd" .}}{{template "tmdb" .}}</div>{{if .Description}}<div class="desc-box"><p class="desc clamp" id="desc">{{.Description}}</p><button class="more" type="button" id="desc-more" hidden aria-expanded="false">Více ▾</button></div>{{end}}</div>
+{{if .Continue}}<div class="cont"><a class="btn primary big" href="{{.Continue}}" rel="noopener noreferrer">{{template "play"}} {{.ContinueLabel}}</a></div>{{end}}
 {{if not .NoSeasons}}<div class="bar chips-bar"><div class="group">{{range .Seasons}}{{template "btn" .}}{{end}}{{if .MoreSeasons}}{{template "btn" .NextSeasons}}{{end}}{{range .Durs}}{{template "btn" .}}{{end}}</div>
 <div class="group"><div class="seg">{{range .Views}}{{template "btn" .}}{{end}}</div></div></div>{{end}}
 </header>{{end}}
@@ -10,15 +11,23 @@
 {{range .Episodes}}<div class="li{{if .Last}} last{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
 <a class="card-link" href="{{.URL}}" rel="noopener noreferrer" aria-label="Přehrát {{.Name}}"></a>
 <div class="li-box"><div class="li-thumb{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}</div>
-<div class="li-main"><span class="li-name">{{.Name}}</span>{{if .Last}}<span class="last-tag">Naposledy</span>{{end}}<span class="li-meta">{{.Meta}}</span></div>{{template "src" .Src}}<span class="tile-play is-indicator">{{template "play"}}</span></div>
+<div class="li-main"><span class="li-name">{{.Name}}</span>{{if .Last}}<span class="last-tag">Naposledy</span>{{end}}{{if .Local}}<span class="saved-tag">Uloženo</span>{{end}}<span class="li-meta">{{.Meta}}</span></div>{{template "src" .Src}}</div>
 </div>
+{{end}}</main>
+{{else if .Groups}}<main class="groups">
+{{range .Groups}}<section class="sgroup"><h2 class="shead">{{.Title}} <span class="dim">{{.Count}}</span></h2><div class="sgrid">
+{{range .Episodes}}<div class="cell{{if .Last}} last{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
+<a class="card-link" href="{{.URL}}" rel="noopener noreferrer" aria-label="Přehrát {{.Name}}"></a>
+<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}{{if or .Last .Local}}<div class="tags">{{if .Last}}<span class="last-tag">Naposledy</span>{{end}}{{if .Local}}<span class="saved-tag">Uloženo</span>{{end}}</div>{{end}}</div>
+<div class="cap"><div class="name">{{.Name}}</div><div class="meta">{{.GridMeta}}</div></div>
+</div>
+{{end}}</div>{{if .More}}<a class="smore" href="{{.More}}">{{.MoreLabel}}</a>{{end}}</section>
 {{end}}</main>
 {{else}}<main class="grid {{.GridClass}}">
 {{range .Episodes}}<div class="cell{{if .Last}} last{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
 <a class="card-link" href="{{.URL}}" rel="noopener noreferrer" aria-label="Přehrát {{.Name}}"></a>
-<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}{{if or .Length .Last}}<div class="tags">{{if .Length}}<span class="len">{{.Length}}</span>{{end}}{{if .Last}}<span class="last-tag">Naposledy</span>{{end}}</div>{{end}}</div>
-<div class="cap"><div class="name">{{.Name}}</div><div class="metarow"><div class="meta">{{.GridMeta}}</div>{{template "src" .Src}}</div></div>
-<span class="tile-play is-indicator">{{template "play"}}</span>
+<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}{{if or .Length .Last .Local}}<div class="tags">{{if .Length}}<span class="len">{{.Length}}</span>{{end}}{{if .Last}}<span class="last-tag">Naposledy</span>{{end}}{{if .Local}}<span class="saved-tag">Uloženo</span>{{end}}</div>{{end}}</div>
+<div class="cap"><div class="name">{{.Name}}</div><div class="meta">{{.GridMeta}}</div></div>
 </div>
 {{end}}</main>
 {{end}}{{end}}

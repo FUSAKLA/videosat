@@ -6,39 +6,48 @@
   --radius-pill: 999px;
 
   /* dark theme (default): neutral and subdued so that the projector does not glare */
-  --bg: #131316;
-  --surface: #1b1b1f;
-  --surface-2: #26262c;
-  --border: #33333a;
-  --text: #F1F1F3;
-  --text-dim: #9D9DA6;
-  --pill-on: #F3EEE6;
-  --pill-on-text: #141414;
+  --bg: #131110;
+  --surface: #1b1814;
+  --surface-2: #26211b;
+  --border: #2c2721;
+  --text: #EFEAE2;
+  --text-dim: #A39B8F;
+  --accent: #E3B661;          /* the one accent: progress, badges, focus of the eye */
+  --pill-on: #E3B661;
+  --pill-on-text: #1d1608;
+  --sel-bg: #3c2f20;          /* the selected button / segment / chip: quiet fill, not a bright one */
+  --sel-text: #F3E7D1;
+  --sel-bd: #8a6c3a;
+  --bw: 1px;                  /* border thickness of controls */
   --focus: #FFFFFF;
   /* states; each is readable as text on --surface and as a background under --pill-on-text */
   --danger: #FF9A92;
   --ok: #9AD9B0;
   --warn: #E0B04A;
   --info: #6FA8DC;
-  --neutral: #9D9DA6;
+  --neutral: #A39B8F;
   --paused: #8F8FD6;
-  --veil: rgba(19, 19, 22, 0.86);
+  --veil: rgba(19, 17, 16, 0.86);
 }
 :root[data-theme="light"] {
-  --bg: #ECECEF;
-  --surface: #F7F7F9;
-  --surface-2: #E0E0E6;
-  --border: #CBCBD3;
-  --text: #17171A;
-  --text-dim: #5B5B66;
-  --pill-on: #1B1B1F;
+  --bg: #F1EDE6;
+  --surface: #FAF7F2;
+  --surface-2: #E8E2D8;
+  --border: #D9D1C4;
+  --text: #1c1812;
+  --text-dim: #6a6256;
+  --accent: #9a6a12;
+  --pill-on: #9a6a12;
   --pill-on-text: #FFFFFF;
+  --sel-bg: #EBD9B4;
+  --sel-text: #3a2a0c;
+  --sel-bd: #b8913f;
   --focus: #000000;
   --danger: #B3261E;
   --ok: #1E7F4F;
   --warn: #8A5A00;
   --info: #1F5F99;
-  --neutral: #5B5B66;
+  --neutral: #6a6256;
   --paused: #5B4FB0;
-  --veil: rgba(236, 236, 239, 0.86);
+  --veil: rgba(241, 237, 230, 0.86);
 }

@@ -89,6 +89,11 @@
     ['?? (nullish)', (function () { try { new Function('return 1??2'); return true; } catch (e) { return false; } })()],
     ['URLSearchParams', typeof URLSearchParams === 'function']
   ];
+  // video codecs (local videos are MP4 with H.264 and AAC)
+  var vid = document.createElement('video');
+  [['video MP4 H.264 + AAC', 'video/mp4; codecs="avc1.640028, mp4a.40.2"'], ['video MP4 H.264 (1080p)', 'video/mp4; codecs="avc1.640028"'],
+   ['video MP4 H.265', 'video/mp4; codecs="hvc1.1.6.L120.90"'], ['video WebM VP9', 'video/webm; codecs="vp9"'], ['zvuk AAC', 'audio/mp4; codecs="mp4a.40.2"']
+  ].forEach(function (c) { f.push([c[0], !!(vid.canPlayType && vid.canPlayType(c[1]))]); });
   show('features', f.map(function (x) { return (x[1] ? 'ANO  ' : 'NE   ') + x[0]; }).join('\n'));
 
   // 6. Storage

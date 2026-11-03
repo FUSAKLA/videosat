@@ -17,6 +17,9 @@ import (
 	"katalog/internal/db"
 	"katalog/internal/importer"
 	"katalog/internal/media"
+	"katalog/internal/playback"
+	"katalog/internal/settings"
+	"katalog/internal/videodl"
 )
 
 //go:embed templates/*.html
@@ -50,12 +53,46 @@ type Deps struct {
 	Log     *slog.Logger
 	// Importer fills the catalog from the wanted list (nil: the feature is off).
 	Importer *importer.Service
+	// Videos stores videos locally (nil: the feature is off).
+	Videos Videos
+	// Settings is the configuration edited in the administration (nil: not available, as in some tests).
+	Settings *settings.Manager
+	// Playback is told that a video is playing, so that the importer and the downloader wait (nil: nobody is told).
+	Playback *playback.Tracker
+	// Streamer finds the video of a recording on its site so that the player can stream it (nil: streaming is off).
+	Streamer Streamer
+}
+
+// Streamer resolves the address of the video on the page of a recording.
+type Streamer interface {
+	Supports(page string) bool
+	Source(ctx context.Context, page string) (string, error)
+}
+
+// Videos is the local video storage the pages control.
+type Videos interface {
+	Remove(files []string) error
+	Wake()
+	// Stored: a directory for the videos is set and exists, so the stored videos play. Downloading: the downloader runs.
+	Stored() bool
+	Downloading() bool
+	// Dir is the directory of the stored videos.
+	Dir() string
+	// Settings and Apply read and change what the administration switches while the server runs.
+	Settings() videodl.Settings
+	Apply(videodl.Settings)
+	// Speed is the download speed in bytes per second (0 when not known yet).
+	Speed() int64
 }
 
 type Pages struct {
 	Deps
 	tmpl map[string]*template.Template
 }
+
+// videosStored reports whether stored videos can be played; videosOn whether the downloading is on (the administration offers it).
+func (p *Pages) videosStored() bool { return p.Videos != nil && p.Videos.Stored() }
+func (p *Pages) videosOn() bool     { return p.Videos != nil && p.Videos.Downloading() }
 
 func New(d Deps) *Pages {
 	p := &Pages{Deps: d, tmpl: map[string]*template.Template{}}
@@ -108,6 +145,8 @@ func (p *Pages) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /title.html", p.titlePage)
 	mux.HandleFunc("GET /pick.html", p.pickPage)
 	mux.HandleFunc("GET /play", p.playPage)
+	mux.HandleFunc("GET /watch", p.watchPage)
+	mux.HandleFunc("POST /position", p.positionPage)
 	mux.HandleFunc("POST /pin", p.pinPage)
 	mux.HandleFunc("GET /bg.css", p.backgroundCSS)
 	p.mountAdmin(mux)
@@ -128,7 +167,9 @@ func (p *Pages) render(w http.ResponseWriter, status int, page string, data any)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }
