@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
+	"katalog/internal/importer/csfd"
 	"katalog/internal/importer/prehraj"
 	"katalog/internal/model"
 )
@@ -18,16 +20,18 @@ func fileExists(path string) bool {
 
 // Coverage tells what a wanted title already has in the catalog and what is missing.
 type Coverage struct {
-	InCatalog  bool     `json:"in_catalog"`
-	ID         int64    `json:"id,omitempty"`
-	Poster     bool     `json:"poster"`
-	Preview    bool     `json:"preview"`
-	Runtime    bool     `json:"runtime"`
-	PlayURL    bool     `json:"play_url"`
-	Episodes   int      `json:"episodes"`
-	EpPosters  int      `json:"ep_posters"`
-	EpPreviews int      `json:"ep_previews"`
-	Missing    []string `json:"missing,omitempty"` // human readable, empty when the title is complete
+	InCatalog  bool  `json:"in_catalog"`
+	ID         int64 `json:"id,omitempty"`
+	Poster     bool  `json:"poster"`
+	Preview    bool  `json:"preview"`
+	Runtime    bool  `json:"runtime"`
+	PlayURL    bool  `json:"play_url"`
+	Episodes   int   `json:"episodes"`
+	EpPosters  int   `json:"ep_posters"`
+	EpPreviews int   `json:"ep_previews"`
+	// ExpectedEpisodes is how many episodes a database says the series has (0 = not known), to compare with Episodes
+	ExpectedEpisodes int      `json:"expected_episodes,omitempty"`
+	Missing          []string `json:"missing,omitempty"` // human readable, empty when the title is complete
 }
 
 func coverageOf(t model.Title) Coverage {
@@ -72,12 +76,13 @@ type CatalogView struct {
 	src     Sink
 	mu      sync.Mutex
 	byKey   map[string]model.Title
+	byLink  map[string]model.Title // by the page on ČSFD or TMDB the title is linked to
 	fetched time.Time
 	err     error
 }
 
 func NewCatalogView(src Sink) *CatalogView {
-	return &CatalogView{src: src, byKey: map[string]model.Title{}}
+	return &CatalogView{src: src, byKey: map[string]model.Title{}, byLink: map[string]model.Title{}}
 }
 
 func catalogKey(typ, name string) string { return typ + ":" + prehraj.Slug(name) }
@@ -92,24 +97,57 @@ func (v *CatalogView) Refresh(ctx context.Context) {
 		return
 	}
 	v.byKey = make(map[string]model.Title, len(list))
+	v.byLink = map[string]model.Title{}
 	for _, t := range list {
 		v.byKey[catalogKey(t.Type, t.Name)] = t
+		if t.CsfdURL != nil {
+			if k := linkKey(t.Type, *t.CsfdURL, 0); k != "" {
+				v.byLink[k] = t
+			}
+		}
+		if t.TmdbID != nil {
+			v.byLink[linkKey(t.Type, "", *t.TmdbID)] = t
+		}
 	}
 	v.fetched = time.Now()
 }
 
 // Lookup returns the catalog title that corresponds to a wanted one.
+//
+// The title is found by its name, and when the entry was made from a link also by that link: the name on ČSFD or TMDB may
+// differ from the one the catalog has ("Kamarád Timmy" and "Timmy Time"), and a second title must not be made for it.
 func (v *CatalogView) Lookup(w Wanted) (model.Title, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	t, ok := v.byKey[catalogKey(w.Kind, w.DisplayName())]
-	return t, ok
+	if t, ok := v.byKey[catalogKey(w.Kind, w.DisplayName())]; ok {
+		return t, true
+	}
+	if k := linkKey(w.Kind, w.Link, w.TMDB); k != "" {
+		t, ok := v.byLink[k]
+		return t, ok
+	}
+	return model.Title{}, false
+}
+
+// linkKey identifies a title by the page it is linked to: "film:csfd:1479566", "series:tmdb:66222"; "" when there is none.
+func linkKey(kind, link string, tmdbID int) string {
+	if csfdLink(link) {
+		if id, _, err := csfd.ParsePageURL(link); err == nil {
+			return kind + ":csfd:" + strconv.Itoa(id)
+		}
+	}
+	if tmdbID != 0 {
+		return kind + ":tmdb:" + strconv.Itoa(tmdbID)
+	}
+	return ""
 }
 
 // Coverage describes a wanted title; a title that is not in the catalog has the zero value.
 func (v *CatalogView) Coverage(w Wanted) Coverage {
 	if t, ok := v.Lookup(w); ok {
-		return coverageOf(t)
+		c := coverageOf(t)
+		applyExpectation(&c, t, w)
+		return c
 	}
 	return Coverage{}
 }

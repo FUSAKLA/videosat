@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -289,6 +290,51 @@ func (c *Client) creators(ctx context.Context, id int) ([]string, error) {
 	var out []string
 	for _, m := range tv.CreatedBy {
 		out = appendUnique(out, m.Name)
+	}
+	return out, nil
+}
+
+// Seasons returns the number of episodes of every season of the series (season number -> count); the specials (season 0)
+// are left out. It tells how many seasons and episodes a series has, so a recording numbered outside of it is a mistake.
+func (c *Client) Seasons(ctx context.Context, id int) (map[int]int, error) {
+	var tv struct {
+		Seasons []struct {
+			Number       int `json:"season_number"`
+			EpisodeCount int `json:"episode_count"`
+		} `json:"seasons"`
+	}
+	if err := c.get(ctx, "/tv/"+strconv.Itoa(id), url.Values{"language": {"cs-CZ"}}, &tv); err != nil {
+		return nil, err
+	}
+	out := map[int]int{}
+	for _, s := range tv.Seasons {
+		if s.Number > 0 {
+			out[s.Number] = s.EpisodeCount
+		}
+	}
+	return out, nil
+}
+
+// reGeneric matches the names TMDB makes up when it has no real one ("Epizoda 5", "Episode 5").
+var reGeneric = regexp.MustCompile(`(?i)^\s*((epizoda|episode|díl|dil)\s*\d*|\d+\.\s*(epizoda|díl))\s*$`)
+
+// EpisodeNames returns the Czech names of the episodes of a season (episode number -> name). Episodes without a real name
+// are left out.
+func (c *Client) EpisodeNames(ctx context.Context, id, season int) (map[int]string, error) {
+	var sn struct {
+		Episodes []struct {
+			Number int    `json:"episode_number"`
+			Name   string `json:"name"`
+		} `json:"episodes"`
+	}
+	if err := c.get(ctx, "/tv/"+strconv.Itoa(id)+"/season/"+strconv.Itoa(season), url.Values{"language": {"cs-CZ"}}, &sn); err != nil {
+		return nil, err
+	}
+	out := map[int]string{}
+	for _, e := range sn.Episodes {
+		if n := strings.TrimSpace(e.Name); n != "" && !reGeneric.MatchString(n) {
+			out[e.Number] = n
+		}
 	}
 	return out, nil
 }

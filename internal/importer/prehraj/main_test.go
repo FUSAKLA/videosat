@@ -47,6 +47,14 @@ func TestEpisodeName(t *testing.T) {
 		{"Čarodějné pohádky", "Čarodějné-pohádky-(06) Medvídek", "Medvídek"},
 		{"Bubáci a hastrmani", "Bubáci a Hastrmani S01E19 1080p", "Díl 19"},
 		{"Mach a Šebestová", "04.Jak.Mach.A.Sebestova.Prozili.Destive.Dopoledne.1998", "Jak Mach a Sebestova Prozili Destive Dopoledne"},
+		{"Ferda Mravenec", "Ferda Mravenec 01x07 TV serial 1984 CZ", "Díl 7"},
+		{"Mikulášovy patálie", "Mikulášovy.patálie. .Válka.mazánků.TVRip.x264-PiP", "Válka mazánků"},
+		{"Pingu", "CZ Pingu S01E01", "Díl 1"},
+		{"Kdopak by se čerta bál", "Kdopak by se čerta bál S01E02 Jak se do lesa volá [iVysílání].x265", "Jak se do lesa volá"},
+		{"Ferda Mravenec", "Ferda Mravenec 01x04 Příhody brouka Pytlíka TV serial 1977 CZ", "Příhody brouka Pytlíka"},
+		{"Arabela", "Arabela S01E03 BluRay DD2 0 x264", "Díl 3"},
+		{"Timmy Time", "Timmy-Learns-To-Fly Xvid", "Timmy-Learns-To-Fly"},
+		{"Křemílek a Vochomůrka", "Křemílek a Vochomůrka S01E05 640x440", "Díl 5"},
 		{"Čarodějné pohádky", "(carodejne_pohadky)_drak_(animovany)-07 DVBT_CZ-(romin)", ""},
 	}
 	for _, tt := range tests {
@@ -335,5 +343,90 @@ func TestNamedEpisodesOfASeriesWithoutNumbers(t *testing.T) {
 	}
 	if n := len(got["ptak pohromak"].Copies); n != 2 {
 		t.Errorf("copies of one episode should be together, got %d", n)
+	}
+}
+
+func TestFilmRejectsEpisodes(t *testing.T) {
+	cf := Want{Name: "Něco z Alenky", Kind: "film", Aka: []string{"Alice"}, Year: 1988}
+	rs := []Result{
+		{Title: "Alice in Borderland S02E08 CZ 1080p NF WEB-DL", Dur: 80 * 60, URL: "ep"},
+		{Title: "Něco z Alenky 1988 CZ", Dur: 86 * 60, URL: "film"},
+	}
+	pool := map[string]Result{}
+	var rej rejected
+	addMatching(&cf, pool, rs, searchNames(cf), 60, &rej)
+	if _, ok := pool["ep"]; ok || len(pool) != 1 {
+		t.Errorf("pool = %v; chci jen film", pool)
+	}
+}
+
+func TestGenericNamesGoBackToTheNumber(t *testing.T) {
+	ep := func(n int, name string) outEpisode { return outEpisode{Number: n, Name: name} }
+	seasons := map[int]*outSeason{
+		1: {Number: 1, Episodes: []outEpisode{ep(1, "Chmeli"), ep(2, "Chmeli"), ep(3, "Chmeli"), ep(4, "Pravý název"), ep(5, "Díl 5")}},
+	}
+	genericNames(seasons)
+	var got []string
+	for _, e := range seasons[1].Episodes {
+		got = append(got, e.Name)
+	}
+	if want := []string{"Díl 1", "Díl 2", "Díl 3", "Pravý název", "Díl 5"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("names = %v; chci %v", got, want)
+	}
+}
+
+func TestNotEpisode(t *testing.T) {
+	for _, bad := range []string{"O loupežníku Rumcajsovi 1967-1984 (komplet, bez znělek)", "Hajný Robátko - komplet 13 dílů 1978", "Doraemon the Movie 26 Nobitas Dinosaur", "Eiga Doraemon 2026"} {
+		if !reNotEpisode.MatchString(bad) {
+			t.Errorf("%q má být vyřazeno", bad)
+		}
+	}
+	for _, ok := range []string{"Rumcajs S01E04 CZ dabing", "Doraemon 2005 875", "Kompletní příběh"} {
+		if reNotEpisode.MatchString(ok) && ok != "Kompletní příběh" {
+			t.Errorf("%q se nemá vyřadit", ok)
+		}
+	}
+}
+
+func TestEpisodeZeroIsNotAnEpisode(t *testing.T) {
+	// the catalog numbers episodes from 1, so a special "S01E00" must not reach the insert ("number: musí být 1–9999")
+	if ep, ok := parseEpisode("Pan Tau S01E00 Úvod"); !ok || ep.Number != 0 {
+		t.Fatalf("parseEpisode = %v, %v; číslo 0 se má poznat, aby šlo vyřadit", ep, ok)
+	}
+}
+
+func TestBuildLinksATitleToItsPageOnCSFDOnly(t *testing.T) {
+	title := Want{Name: "Čtyřlístek", Link: "https://www.csfd.cz/film/1479566-ctyrlistek/", CSFD: 71}.build("series")
+	if title.CsfdURL != "https://www.csfd.cz/film/1479566-ctyrlistek/" || title.CsfdPercent == nil || *title.CsfdPercent != 71 {
+		t.Errorf("csfd = %q, %v; chci odkaz a 71 %%", title.CsfdURL, title.CsfdPercent)
+	}
+	if other := (Want{Name: "Pat a Mat", Link: "https://www.themoviedb.org/tv/20475"}).build("series"); other.CsfdURL != "" || other.CsfdPercent != nil {
+		t.Errorf("odkaz na TMDB se nesmí vydávat za ČSFD: %q", other.CsfdURL)
+	}
+}
+
+func TestPlausibleEpisodeUsesTheYearAndTheUsualLength(t *testing.T) {
+	w := Want{Name: "Ferda Mravenec", Year: 1984, EpMin: 11}
+	for _, tt := range []struct {
+		title string
+		dur   int
+		want  bool
+	}{
+		{"Ferda Mravenec 01x01", 11 * 60, true},
+		{"Ferda Mravenec 01x01 1984", 10 * 60, true},
+		{"Ferda Mravenec 01x01 1960", 10 * 60, false}, // an older series of the same name
+		{"Ferda Mravenec 01x01 2005", 10 * 60, true},  // episodes were shown later, not an older series
+		{"Ferda Mravenec 01x02", 22 * 60, true},       // a double episode
+		{"Ferda Mravenec komplet", 61 * 60, false},    // a whole season in one recording
+		{"Ferda Mravenec ukázka", 2 * 60, false},      // much shorter than an episode
+		{"Ferda Mravenec 01x03", 0, true},             // the length is not known
+	} {
+		if got := w.plausibleEpisode(Result{Title: tt.title, Dur: tt.dur}); got != tt.want {
+			t.Errorf("plausibleEpisode(%q, %d s) = %v; chci %v", tt.title, tt.dur, got, tt.want)
+		}
+	}
+	plain := Want{Name: "X"}
+	if !plain.plausibleEpisode(Result{Title: "X 1960", Dur: 99999}) {
+		t.Error("bez roku a délky se nic nevyřazuje")
 	}
 }

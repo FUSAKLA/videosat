@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"katalog/internal/importer/csfd"
 	"katalog/internal/importer/dafilms"
 	"katalog/internal/importer/prehraj"
 	"katalog/internal/importer/titles"
@@ -30,6 +32,8 @@ type task struct {
 	w     Wanted
 	fresh bool
 	prio  bool // a request to process again goes before the first run of the rest (it is mostly served from the cache)
+	// fromPrehraj: the task is a fallback after prehraj.to had nothing (or was not usable), so DAFilms is the last place to look
+	fromPrehraj bool
 }
 
 // job is a title that was found and waits for its images and for the import.
@@ -45,17 +49,22 @@ type job struct {
 // with the conversion to GIFs, and the import into the API. A slow search of one title does not hold back the import of another.
 // It is a service: titles are added with Enqueue at any time (also again, to complete what is missing).
 type Pipeline struct {
+	// OnProgress, when set, is told what a title being imported is doing now (searching, found, uploading…).
+	OnProgress func(w Wanted, status, detail string)
+	// Gate, when set, blocks while the importer should not work (a video is playing).
+	Gate    func(ctx context.Context)
 	cfg     Config
 	state   *State
 	log     *Log
 	ph      *prehraj.Client
 	sink    Sink
 	catalog *CatalogView
-	ctx     context.Context // set by Start; the work of the stages ends with it
-	tmdb    *tmdb.Client    // nil: the directors are not looked up
+	ctx     context.Context             // set by Start; the work of the stages ends with it
+	csfd    csfdReader                  // the pages of ČSFD, for the entries made from a link to ČSFD
+	tmdb    atomic.Pointer[tmdb.Client] // nil: the directors are not looked up; replaceable while running (SetTMDBKey)
 
-	pauseMu sync.Mutex
-	paused  map[string]bool // queued titles taken off the queue: their task is skipped when its turn comes
+	waitMu  sync.Mutex
+	waiters map[string]chan Outcome // titles that Run waits for, by key
 
 	dafQ   chan task
 	phQ    chan task
@@ -72,12 +81,19 @@ type Pipeline struct {
 func NewPipeline(cfg Config, sink Sink, state *State, log *Log) *Pipeline {
 	ph := prehraj.NewClient(cfg.PrehrajDelay, filepath.Join(cfg.Dir, "cache"))
 	ph.Logf = log.Printf
-	p := &Pipeline{cfg: cfg, state: state, log: log, ph: ph, sink: sink, catalog: NewCatalogView(sink), ctx: context.Background(),
+	p := &Pipeline{cfg: cfg, state: state, log: log, ph: ph, sink: sink, catalog: NewCatalogView(sink), ctx: context.Background(), csfd: csfd.NewClient(),
 		dafQ: make(chan task, 1024), phQ: make(chan task, 1024), phPrio: make(chan task, 1024), jobs: make(chan job, 1024)}
 	p.loadIx = func(ctx context.Context) (*dafilms.Index, error) {
 		return dafilms.LoadIndex(dafilms.Options{Ctx: ctx, Dir: cfg.Dir, Delay: cfg.DAFilmsDelay, Progress: log.Printf})
 	}
 	return p
+}
+
+// wait holds the work back while a video is being played (see Options.Gate).
+func (p *Pipeline) wait(ctx context.Context) {
+	if p.Gate != nil {
+		p.Gate(ctx)
+	}
 }
 
 // Budget exposes the request budget of prehraj.to for the UI.
@@ -96,6 +112,7 @@ func (p *Pipeline) Start(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case j := <-p.jobs:
+					p.wait(ctx)
 					p.importJob(j)
 				}
 			}
@@ -124,56 +141,7 @@ func (p *Pipeline) Enqueue(w Wanted) bool { return p.enqueue(w, false, false) }
 // It returns false when the title is being worked on.
 func (p *Pipeline) Reprocess(w Wanted, fresh bool) bool { return p.enqueue(w, fresh, true) }
 
-// Pause takes the title off the queue (only a title that waits for its turn can be paused); it returns whether it did.
-func (p *Pipeline) Pause(key string) bool {
-	e, ok := p.state.Get(key)
-	if !ok || e.Status != statusQueued {
-		return false
-	}
-	p.pauseMu.Lock()
-	if p.paused == nil {
-		p.paused = map[string]bool{}
-	}
-	p.paused[key] = true
-	p.pauseMu.Unlock()
-	p.state.Update(key, func(e *Entry) { e.Status, e.Detail = statusPaused, "" })
-	return true
-}
-
-func (p *Pipeline) isPaused(key string) bool {
-	p.pauseMu.Lock()
-	defer p.pauseMu.Unlock()
-	return p.paused[key]
-}
-
-// resume cancels a pause whose task is still in the queue (so no second task is needed); it returns whether there was one.
-func (p *Pipeline) resume(key string) bool {
-	p.pauseMu.Lock()
-	defer p.pauseMu.Unlock()
-	if !p.paused[key] {
-		return false
-	}
-	delete(p.paused, key)
-	p.state.Update(key, func(e *Entry) { e.Status, e.Detail = statusQueued, "" })
-	return true
-}
-
-// skipPaused is called when a task leaves a queue: a paused one is finished as paused instead of being worked on.
-func (p *Pipeline) skipPaused(w Wanted) bool {
-	p.pauseMu.Lock()
-	was := p.paused[w.Key()]
-	delete(p.paused, w.Key())
-	p.pauseMu.Unlock()
-	if was {
-		p.finish(w, statusPaused, "")
-	}
-	return was
-}
-
 func (p *Pipeline) enqueue(w Wanted, fresh, force bool) bool {
-	if p.isPaused(w.Key()) { // its task is still in the queue: only a request to try again resumes it
-		return force && p.resume(w.Key())
-	}
 	if !p.state.Register(w, force) {
 		return false
 	}
@@ -182,14 +150,25 @@ func (p *Pipeline) enqueue(w Wanted, fresh, force bool) bool {
 	return true
 }
 
-// route puts a task to the queue of prehraj.to, or of DAFilms when that is its first source.
+// route puts a task to the queue of prehraj.to, or of DAFilms when that is its only source. prehraj.to goes first because
+// its recordings can be played and stored by the catalog itself, a DAFilms title only links to the site.
 func (p *Pipeline) route(t task) {
-	switch {
-	case t.w.source() != sourcePrehraj && !t.fresh:
+	if t.w.source() == sourceDAFilms {
 		p.dafQ <- t
-	default:
-		p.toPrehraj(t)
+		return
 	}
+	p.toPrehraj(t)
+}
+
+// fallbackToDAFilms hands a title that prehraj.to could not provide over to DAFilms (only for the automatic source).
+func (p *Pipeline) fallbackToDAFilms(t task) bool {
+	if t.w.source() != sourceAuto {
+		return false
+	}
+	p.set(t.w, statusQueued, "waits for DAFilms")
+	t.fromPrehraj = true
+	p.dafQ <- t
+	return true
 }
 
 func (p *Pipeline) toPrehraj(t task) {
@@ -200,17 +179,64 @@ func (p *Pipeline) toPrehraj(t task) {
 	}
 }
 
+// Outcome is how the work on one title ended.
+type Outcome struct {
+	Status   string   // done | duplicate | not_found | error
+	Detail   string   // what happened, with the notes
+	Notes    []string // what needs a look even though the title was imported (an unsure match, an image that failed)
+	TitleID  int64
+	Episodes int
+}
+
+// Run puts a title to the queue of the stages and waits until it is finished; ok is false when the title is being worked on
+// already. fresh ignores the cache of the search pages (a second attempt).
+func (p *Pipeline) Run(ctx context.Context, w Wanted, fresh bool) (out Outcome, ok bool) {
+	ch := make(chan Outcome, 1)
+	p.waitMu.Lock()
+	if p.waiters == nil {
+		p.waiters = map[string]chan Outcome{}
+	}
+	p.waiters[w.Key()] = ch
+	p.waitMu.Unlock()
+	if !p.enqueue(w, fresh, true) {
+		p.waitMu.Lock()
+		delete(p.waiters, w.Key())
+		p.waitMu.Unlock()
+		return Outcome{}, false
+	}
+	select {
+	case out = <-ch:
+		return out, true
+	case <-ctx.Done():
+		p.waitMu.Lock()
+		delete(p.waiters, w.Key())
+		p.waitMu.Unlock()
+		return Outcome{Status: statusError, Detail: ctx.Err().Error()}, true
+	}
+}
+
 // Wait blocks until everything enqueued so far is finished.
 func (p *Pipeline) Wait() { p.pending.Wait() }
 
 func (p *Pipeline) set(w Wanted, status, detail string) {
 	p.state.Update(w.Key(), func(e *Entry) { e.Status, e.Detail = status, detail })
+	if p.OnProgress != nil && status != statusDone && status != statusDuplicate && status != statusNotFound && status != statusError {
+		p.OnProgress(w, status, detail)
+	}
 }
 
 // finish ends the work on an entry (every enqueued entry is finished exactly once).
-func (p *Pipeline) finish(w Wanted, status, detail string) {
+func (p *Pipeline) finish(w Wanted, status, detail string, notes ...string) {
 	p.set(w, status, detail)
 	p.pending.Done()
+	e, _ := p.state.Get(w.Key())
+	p.waitMu.Lock()
+	ch := p.waiters[w.Key()]
+	delete(p.waiters, w.Key())
+	p.waitMu.Unlock()
+	if ch != nil {
+		ch <- Outcome{Status: status, Detail: detail, Notes: notes, TitleID: e.TitleID, Episodes: e.Episodes}
+	}
 }
 
 func (p *Pipeline) fail(w Wanted, err error) {
@@ -235,7 +261,7 @@ func (p *Pipeline) index(ctx context.Context) (*dafilms.Index, error) {
 	return ix, nil
 }
 
-// dafilmsStage hands over what DAFilms has; the rest goes to prehraj.to (unless it was meant for DAFilms only).
+// dafilmsStage hands over what DAFilms has: the titles meant for DAFilms only, and those that prehraj.to did not have.
 func (p *Pipeline) dafilmsStage(ctx context.Context) {
 	for {
 		var t task
@@ -244,15 +270,13 @@ func (p *Pipeline) dafilmsStage(ctx context.Context) {
 			return
 		case t = <-p.dafQ:
 		}
+		p.wait(ctx)
 		w := t.w
-		if p.skipPaused(w) {
-			continue
-		}
 		p.set(w, statusSearching, "DAFilms")
 		ix, err := p.index(ctx)
 		if err != nil {
 			p.log.Warnf("DAFilms: %v", err)
-			if w.source() == sourceDAFilms {
+			if w.source() == sourceDAFilms || t.fromPrehraj {
 				p.fail(w, err)
 			} else {
 				p.set(w, statusQueued, "waits for prehraj.to")
@@ -271,6 +295,8 @@ func (p *Pipeline) dafilmsStage(ctx context.Context) {
 			p.jobs <- job{w: w, title: found, source: sourceDAFilms}
 		case w.source() == sourceDAFilms:
 			p.finish(w, statusNotFound, "not in the DAFilms Junior catalog")
+		case t.fromPrehraj:
+			p.finish(w, statusNotFound, "not on prehraj.to and not in the DAFilms Junior catalog")
 		default:
 			p.set(w, statusQueued, "waits for prehraj.to")
 			p.toPrehraj(t)
@@ -307,11 +333,11 @@ func (p *Pipeline) prehrajStage(ctx context.Context) {
 			case t = <-p.phQ:
 			}
 		}
-		if p.skipPaused(t.w) {
-			continue
-		}
+		p.wait(ctx)
 		if robots != nil {
-			p.fail(t.w, robots)
+			if !p.fallbackToDAFilms(t) {
+				p.fail(t.w, robots)
+			}
 			continue
 		}
 		p.searchPrehraj(t)
@@ -333,6 +359,9 @@ func (p *Pipeline) searchPrehraj(t task) {
 	}
 	if err != nil {
 		p.log.Warnf("%s: %v", w.DisplayName(), err)
+		if p.fallbackToDAFilms(t) {
+			return
+		}
 		p.finish(w, statusNotFound, err.Error())
 		return
 	}
@@ -355,7 +384,10 @@ func (p *Pipeline) importJob(j job) {
 		_ = os.WriteFile(filepath.Join(p.cfg.Dir, "reports", slug+".md"), []byte(j.report), 0o644)
 	}
 	tm := p.lookupDirector(w, &j.title)
+	p.checkAgainstCSFD(&j)
+	p.checkAgainstTMDB(&j, tm)
 	notes := p.fetchImages(j)
+	notes = append(notes, p.useTMDBDetails(&j, tm)...)
 	if j.title.Meta != nil {
 		notes = append(notes, j.title.Meta.Review...)
 	}
@@ -363,6 +395,7 @@ func (p *Pipeline) importJob(j job) {
 	for _, s := range j.title.Seasons {
 		episodes += len(s.Episodes)
 	}
+	notes = append(notes, expectNotes(j)...) // how complete the series is, when a database said how many episodes it has
 	postersDir := filepath.Join(p.cfg.Dir, "posters")
 
 	img := NewImages(p.ctx, p.uploader(), postersDir)
@@ -423,7 +456,7 @@ func (p *Pipeline) finishImport(j job, status string, id int64, episodes int, no
 	detail := strings.Join(append([]string{msg}, notes...), "; ")
 	p.state.Update(j.w.Key(), func(e *Entry) { e.TitleID, e.Episodes = id, episodes })
 	p.log.Infof("%s: %s (%s, %d episodes)", j.w.DisplayName(), msg, j.source, episodes)
-	p.finish(j.w, status, detail)
+	p.finish(j.w, status, detail, notes...)
 }
 
 // fetchImages downloads the images of a found title; a missing image only adds a note, the title is imported anyway.

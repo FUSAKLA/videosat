@@ -39,6 +39,8 @@ type Title struct {
 	Tags         []string `json:"tags,omitempty"`
 	Collection   string   `json:"collection,omitempty"`
 	Director     string   `json:"director,omitempty"`
+	CsfdURL      string   `json:"csfd_url,omitempty"`
+	CsfdPercent  *int     `json:"csfd_percent,omitempty"`
 	PosterFile   string   `json:"poster_file,omitempty"`
 	PreviewFile  string   `json:"preview_file,omitempty"`
 	Seasons      []Season `json:"seasons,omitempty"`

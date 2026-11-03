@@ -20,6 +20,7 @@ import (
 	"katalog/internal/db"
 	"katalog/internal/importer/titles"
 	"katalog/internal/media"
+	"katalog/internal/model"
 )
 
 type storeEnv struct {
@@ -163,4 +164,41 @@ func TestStoreSinkFillAddsOnlyWhatIsMissing(t *testing.T) {
 	again, err := e.sink.Fill(ctx, got, found, e.images(t))
 	require.NoError(t, err)
 	assert.Empty(t, again)
+}
+
+func TestStoreSinkSwitchesTheLinksOfAFilmAndOfAnEpisode(t *testing.T) {
+	e := newStoreEnv(t)
+	ctx := context.Background()
+	daf := "https://www.dafilms.cz/film/1"
+	film, err := e.store.CreateTitle(ctx, model.TitleInput{Type: "film", Name: "Film", URL: &daf})
+	require.NoError(t, err)
+	other := "https://prehraj.to/other/aaaaaaaaaaaa"
+	_, err = e.store.CreateTitle(ctx, model.TitleInput{Type: "film", Name: "Other", URL: &other})
+	require.NoError(t, err)
+
+	require.NoError(t, e.sink.SetTitleURL(ctx, film, "https://prehraj.to/film/bbbbbbbbbbbb", 91))
+	got, err := e.store.GetTitle(ctx, film)
+	require.NoError(t, err)
+	assert.Equal(t, "https://prehraj.to/film/bbbbbbbbbbbb", *got.URL)
+	assert.Equal(t, "prehrajto", got.Source, "the source follows the link")
+	require.NotNil(t, got.RuntimeMin)
+	assert.Equal(t, 91, *got.RuntimeMin, "a film without a length gets it")
+
+	require.NoError(t, e.sink.SetTitleURL(ctx, film, "https://prehraj.to/film/cccccccccccc", 50))
+	got, _ = e.store.GetTitle(ctx, film)
+	assert.Equal(t, 91, *got.RuntimeMin, "an existing length is kept")
+
+	err = e.sink.SetTitleURL(ctx, film, other, 0)
+	assert.Equal(t, "Other", duplicateOf(err), "a link that another title has is refused as a duplicate")
+
+	// an episode
+	eu := "https://dafilms.cz/e/1"
+	sid, err := e.store.CreateTitle(ctx, model.TitleInput{Type: "series", Name: "Series", Seasons: []model.SeasonInput{{Episodes: []model.EpisodeInput{{URL: eu}}}}})
+	require.NoError(t, err)
+	ser, _ := e.store.GetTitle(ctx, sid)
+	epID := ser.Seasons[0].Episodes[0].ID
+	require.NoError(t, e.sink.SetEpisodeURL(ctx, sid, epID, "https://prehraj.to/e/dddddddddddd"))
+	ser, _ = e.store.GetTitle(ctx, sid)
+	assert.Equal(t, "https://prehraj.to/e/dddddddddddd", ser.Seasons[0].Episodes[0].URL)
+	assert.ErrorIs(t, e.sink.SetEpisodeURL(ctx, sid, 99999, "https://prehraj.to/e/x"), db.ErrNotFound)
 }

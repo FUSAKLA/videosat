@@ -48,11 +48,11 @@ func TestWantedAPIAddsListsReplacesAndRemoves(t *testing.T) {
 	require.Equal(t, http.StatusCreated, add.Code, add.Body.String())
 	item := decodeBody(t, add)
 	assert.Equal(t, "film:muj-soused-totoro", item["key"])
-	assert.Equal(t, "idle", item["status"], "added is not searched for until queued")
+	assert.Equal(t, "queued", item["status"], "adding a title queues its import")
 
 	list := decodeBody(t, e.do("GET", "/api/v1/wanted", nil))
 	assert.Equal(t, float64(1), list["total"])
-	assert.False(t, list["items"].([]any)[0].(map[string]any)["coverage"].(map[string]any)["in_catalog"].(bool))
+	assert.Equal(t, "film:muj-soused-totoro", list["items"].([]any)[0].(map[string]any)["key"])
 
 	put := e.do("PUT", "/api/v1/wanted/film:muj-soused-totoro", map[string]any{"name": "Totoro", "kind": "film"})
 	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
@@ -77,17 +77,24 @@ func TestWantedAPIRejectsInvalidEntries(t *testing.T) {
 	}
 }
 
-func TestWantedAPIQueuesTitles(t *testing.T) {
+func TestWantedAPIProcessQueuesAgainOnlyWhatFailed(t *testing.T) {
 	e := newEnv(t)
 	e.withImporter()
 	e.do("POST", "/api/v1/wanted", map[string]any{"name": "A", "kind": "film"})
 	e.do("POST", "/api/v1/wanted", map[string]any{"name": "B", "kind": "film"})
 
+	// both are queued already: only what failed, needs a look or is paused is queued again
 	one := e.do("POST", "/api/v1/wanted/process", map[string]any{"keys": []string{"film:a"}})
 	require.Equal(t, http.StatusAccepted, one.Code)
-	assert.Equal(t, float64(1), decodeBody(t, one)["queued"])
+	assert.Equal(t, float64(0), decodeBody(t, one)["queued"])
 
-	rest := e.do("POST", "/api/v1/wanted/process", nil) // no body: everything not finished (A is already queued)
+	rest := e.do("POST", "/api/v1/wanted/process", nil)
 	require.Equal(t, http.StatusAccepted, rest.Code)
-	assert.Equal(t, float64(1), decodeBody(t, rest)["queued"])
+	assert.Equal(t, float64(0), decodeBody(t, rest)["queued"])
+
+	// adding the same title again replaces the waiting entry instead of duplicating it
+	again := e.do("POST", "/api/v1/wanted", map[string]any{"name": "A", "kind": "film", "year": 2001})
+	require.Equal(t, http.StatusCreated, again.Code)
+	list := decodeBody(t, e.do("GET", "/api/v1/wanted", nil))
+	assert.Equal(t, float64(2), list["total"])
 }

@@ -22,9 +22,14 @@ type Want struct {
 	Desc       string   `json:"desc,omitempty" yaml:"desc,omitempty"`
 	Year       int      `json:"year,omitempty" yaml:"year,omitempty"`
 	Age        int      `json:"age,omitempty" yaml:"age,omitempty"`
-	Dub        bool     `json:"dub,omitempty" yaml:"dub,omitempty"`         // prefer and mark as dubbed
-	Eps        string   `json:"eps,omitempty" yaml:"eps,omitempty"`         // series: the episode counts of the seasons ("26,26") or "auto" (default)
-	MinMin     int      `json:"min_min,omitempty" yaml:"min_min,omitempty"` // film: the shortest recording in minutes (default 40); series: the shortest episode (default none)
+	Dub        bool     `json:"dub,omitempty" yaml:"dub,omitempty"`                   // prefer and mark as dubbed
+	Eps        string   `json:"eps,omitempty" yaml:"eps,omitempty"`                   // series: the episode counts of the seasons ("26,26") or "auto" (default)
+	MinMin     int      `json:"min_min,omitempty" yaml:"min_min,omitempty"`           // film: the shortest recording in minutes (default 40); series: the shortest episode (default none)
+	TMDB       int      `json:"tmdb,omitempty" yaml:"tmdb,omitempty"`                 // the id on themoviedb.org (with Kind it says which film or series is meant)
+	Link       string   `json:"link,omitempty" yaml:"link,omitempty"`                 // the page the entry was made from (TMDB or ČSFD), so the source of every title is known
+	CSFD       int      `json:"csfd_percent,omitempty" yaml:"csfd_percent,omitempty"` // the rating on ČSFD when the entry was made, percent
+	EpMin      int      `json:"ep_min,omitempty" yaml:"ep_min,omitempty"`             // series: the usual length of an episode in minutes (from ČSFD or TMDB); recordings far from it are not episodes
+	Expect     []int    `json:"expect,omitempty" yaml:"expect,omitempty"`             // series: how many episodes the seasons have, as a database says (only a yardstick, see Eps for what is searched)
 }
 
 // Found is the outcome of a search: the title for the catalog, the review report and the recordings whose images it needs
@@ -47,8 +52,23 @@ func (w Want) build(typ string) outTitle {
 	case "-": // the language is deliberately left empty (e.g. a series without dialogue)
 		lang = ""
 	}
-	return outTitle{Type: typ, Name: display, Description: w.Desc, Year: intPtr(w.Year), AgeMin: intPtr(w.Age),
+	t := outTitle{Type: typ, Name: display, Description: w.Desc, Year: intPtr(w.Year), AgeMin: intPtr(w.Age),
 		AudioLang: lang, IsDubbed: w.Dub, Tags: w.Tags, Collection: w.Collection}
+	if strings.Contains(strings.ToLower(w.Link), "csfd.cz/") { // the catalog links the title to its page on ČSFD
+		t.CsfdURL, t.CsfdPercent = w.Link, intPtr(w.CSFD)
+	}
+	return t
+}
+
+// ExpectedCounts says how many episodes the seasons of a series are expected to have: the counts given in Eps, or what a
+// database said (Expect); nil when nothing is known.
+func (w Want) ExpectedCounts() []int {
+	if w.Eps != "" {
+		if counts, auto, err := parseEps(w.Eps); err == nil && !auto && len(counts) > 0 {
+			return counts
+		}
+	}
+	return w.Expect
 }
 
 // parseEps converts "26,26" to the episode counts of the seasons; "auto" means find out the count by searching (auto = true).
@@ -94,6 +114,9 @@ func Series(c *Client, cf Want) (*Found, error) {
 		}
 		for _, r := range rs {
 			if cf.MinMin > 0 && r.Dur < cf.MinMin*60 {
+				continue
+			}
+			if !cf.plausibleEpisode(r) {
 				continue
 			}
 			if cf.accepts(r.Title, names) {
@@ -148,7 +171,9 @@ func Series(c *Client, cf Want) (*Found, error) {
 	groups := map[Episode][]Result{}
 	var unparsed []Result
 	for _, r := range pool {
-		if ep, ok := parseEpisode(r.Title); ok && !reBad.MatchString(r.Title) {
+		if reNotEpisode.MatchString(r.Title) {
+			unparsed = append(unparsed, r) // a whole series or a feature film
+		} else if ep, ok := parseEpisode(r.Title); ok && ep.Number >= 1 && !reBad.MatchString(r.Title) { // E00 is a special, the catalog numbers from 1
 			groups[ep] = append(groups[ep], r)
 		} else {
 			unparsed = append(unparsed, r)
@@ -222,6 +247,7 @@ func Series(c *Client, cf Want) (*Found, error) {
 		}
 		report.WriteString("\n")
 	}
+	genericNames(seasons)
 	// build seasons in the right order (map -> slice)
 	t.Seasons = nil
 	var sn []int
@@ -255,6 +281,27 @@ func Series(c *Client, cf Want) (*Found, error) {
 		return nil, fmt.Errorf("only one episode of the series %q found (%s), probably not the series; give -eps to take it anyway", cf.Name, chosenTitle(groups, keys[0]))
 	}
 	return &Found{Title: t, Report: report.String(), Recordings: chosen}, nil
+}
+
+// minSharedName is how many episodes of a series may share a name before it is taken for a leftover of the file names
+// (the uploader, the language, the series itself) and not for an episode name.
+const minSharedName = 3
+
+// genericNames gives the episodes that share a name with at least minSharedName others back the name "Díl N".
+func genericNames(seasons map[int]*outSeason) {
+	count := map[string]int{}
+	for _, s := range seasons {
+		for _, e := range s.Episodes {
+			count[fold(e.Name)]++
+		}
+	}
+	for _, s := range seasons {
+		for i, e := range s.Episodes {
+			if count[fold(e.Name)] >= minSharedName && !strings.HasPrefix(e.Name, "Díl ") {
+				s.Episodes[i].Name = fmt.Sprintf("Díl %d", e.Number)
+			}
+		}
+	}
 }
 
 func chosenTitle(groups map[Episode][]Result, k Episode) string {
@@ -319,7 +366,7 @@ func Film(c *Client, cf Want) (*Found, error) {
 	approx := false
 	if len(pool) == 0 { // nothing by name: accept a recording whose words are only spelled a little differently (Kiriku / Kirikou)
 		for _, r := range all {
-			if r.Dur >= minMin*60 && !reBad.MatchString(r.Title) && cf.acceptsApprox(r.Title, names) && cf.sameFilm(r.Title, names) {
+			if r.Dur >= minMin*60 && !reBad.MatchString(r.Title) && !reEpisodeMark.MatchString(r.Title) && cf.acceptsApprox(r.Title, names) && cf.sameFilm(r.Title, names) {
 				pool[r.URL], approx = r, true
 			}
 		}
@@ -354,6 +401,32 @@ func Film(c *Client, cf Want) (*Found, error) {
 	return &Found{Title: t, Report: rep.String(), Recordings: []Result{best}}, nil
 }
 
+// Episode lengths are accepted from this share of the usual one to this multiple of it: a double episode and a short one
+// pass, a compilation of a whole season (61 minutes for episodes of 11) or a trailer does not.
+const (
+	minEpisodeShare = 0.4
+	maxEpisodeMulti = 2.5
+)
+
+// plausibleEpisode rejects a recording that cannot be an episode of the wanted series: it names a year before the series
+// began (another, older series of the same name), or it is much longer or shorter than the usual episode.
+func (c *Want) plausibleEpisode(r Result) bool {
+	if c.Year > 0 {
+		for _, y := range reYearIn.FindAllString(r.Title, -1) {
+			if n, _ := strconv.Atoi(y); n < c.Year-1 {
+				return false
+			}
+		}
+	}
+	if c.EpMin > 0 && r.Dur > 0 {
+		usual := float64(c.EpMin * 60)
+		if d := float64(r.Dur); d < usual*minEpisodeShare || d > usual*maxEpisodeMulti {
+			return false
+		}
+	}
+	return true
+}
+
 // searchNames are the names to search for: the name and the other names, except an alternative of one short word
 // ("Poli" for "Robocar Poli" would match "Na bitevním poli").
 func searchNames(cf Want) []string {
@@ -374,13 +447,16 @@ func (r rejected) String() string {
 	return fmt.Sprintf("%d results, %d too short, %d trailers etc., %d with another name", r.seen, r.short, r.bad, r.name)
 }
 
+// reEpisodeMark: an episode of a series ("Alice in Borderland S02E08"), never a film, even when it has the wanted words.
+var reEpisodeMark = regexp.MustCompile(`(?i)\bs\d{1,2}\s*e\d{1,3}\b|\b\d{1,2}x\d{2,3}\b`)
+
 func addMatching(cf *Want, pool map[string]Result, rs []Result, names []string, minMin int, rej *rejected) {
 	for _, r := range rs {
 		rej.seen++
 		switch {
 		case r.Dur < minMin*60:
 			rej.short++
-		case reBad.MatchString(r.Title):
+		case reBad.MatchString(r.Title) || reEpisodeMark.MatchString(r.Title):
 			rej.bad++
 		case !cf.accepts(r.Title, names) || !cf.sameFilm(r.Title, names):
 			rej.name++

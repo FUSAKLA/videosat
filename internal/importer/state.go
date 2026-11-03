@@ -1,28 +1,20 @@
 package importer
 
 import (
-	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
-	"sort"
 	"sync"
 	"time"
 )
 
 // Statuses of an entry, in the order it passes through them.
 const (
-	statusIdle        = "idle"        // on the wanted list, not queued yet
-	statusQueued      = "queued"      // waiting for its turn
-	statusSearching   = "searching"   // looking for it
-	statusFound       = "found"       // chosen, waiting for the download and import
-	statusUploading   = "uploading"   // images are being fetched and the title is being sent
-	statusDone        = "done"        // in the catalog
-	statusDuplicate   = "duplicate"   // the catalog already had it
-	statusPaused      = "paused"      // taken off the queue by hand; it waits until it is tried again
-	statusInterrupted = "interrupted" // the tool stopped while it was being worked on; it is retried
-	statusNotFound    = "not_found"
-	statusError       = "error"
+	statusQueued    = "queued"    // waiting for its turn
+	statusSearching = "searching" // looking for it
+	statusFound     = "found"     // chosen, waiting for the download and import
+	statusUploading = "uploading" // images are being fetched and the title is being sent
+	statusDone      = "done"      // in the catalog
+	statusDuplicate = "duplicate" // the catalog already had it
+	statusNotFound  = "not_found"
+	statusError     = "error"
 )
 
 // Entry is the progress of one wanted title.
@@ -46,36 +38,16 @@ func (e Entry) inFlight() bool {
 	return e.Status == statusQueued || e.Status == statusSearching || e.Status == statusFound || e.Status == statusUploading
 }
 
-// State keeps the progress of all entries and saves it after every change, so an interrupted run continues where it stopped.
+// State keeps the progress of the titles being imported, in memory: what has to survive a restart is in the task list, a title
+// that is finished is in the catalog.
 type State struct {
-	path   string
 	mu     sync.Mutex
 	m      map[string]*Entry
 	ord    []string
 	listed map[string]bool
 }
 
-func loadState(path string) (*State, error) {
-	s := &State{path: path, m: map[string]*Entry{}, listed: map[string]bool{}}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var list []Entry
-	if err := json.Unmarshal(b, &list); err != nil {
-		return nil, err
-	}
-	for i := range list {
-		if list[i].inFlight() { // nothing is running yet, so the entry is a leftover of a stopped run
-			list[i].Status, list[i].Detail = statusInterrupted, "stopped before it was finished"
-		}
-		s.m[list[i].Key] = &list[i]
-	}
-	return s, nil
-}
+func newState() *State { return &State{m: map[string]*Entry{}, listed: map[string]bool{}} }
 
 // Register makes sure the entry exists and returns whether it has to be worked on: not when it is finished (unless force, which
 // is a request to process it again) and not when it is being worked on right now.
@@ -91,14 +63,14 @@ func (s *State) Register(w Wanted, force bool) (todo bool) {
 		s.listed[e.Key] = true
 		s.ord = append(s.ord, e.Key)
 	}
-	if (e.finished() && !force) || (e.Status == statusPaused && !force) || e.inFlight() {
+	if (e.finished() && !force) || e.inFlight() {
 		return false
 	}
 	e.Status, e.Detail, e.Updated = statusQueued, "", time.Now()
 	return true
 }
 
-// Update changes an entry and saves the file.
+// Update changes an entry.
 func (s *State) Update(key string, change func(*Entry)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -106,7 +78,6 @@ func (s *State) Update(key string, change func(*Entry)) {
 		change(e)
 		e.Updated = time.Now()
 	}
-	_ = s.saveLocked()
 }
 
 // Get returns a copy of the entry with the key.
@@ -119,7 +90,7 @@ func (s *State) Get(key string) (Entry, bool) {
 	return Entry{}, false
 }
 
-// Entries returns a copy in the order of the wanted list.
+// Entries returns a copy in the order the entries were registered.
 func (s *State) Entries() []Entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -128,24 +99,4 @@ func (s *State) Entries() []Entry {
 		out = append(out, *s.m[k])
 	}
 	return out
-}
-
-func (s *State) saveLocked() error {
-	list := make([]Entry, 0, len(s.m))
-	for _, e := range s.m {
-		list = append(list, *e)
-	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Key < list[j].Key })
-	b, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return err
-	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
 }

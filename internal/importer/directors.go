@@ -13,7 +13,8 @@ import (
 // lookupDirector adds the director (and the year, when the title has none) to a title that is about to be imported. Only a
 // single sure match counts; otherwise the title stays without one and the log says why.
 func (p *Pipeline) lookupDirector(w Wanted, t *titles.Title) (res tmdb.Result) {
-	if p.tmdb == nil {
+	client := p.tmdb.Load()
+	if client == nil {
 		return
 	}
 	year := w.Year
@@ -21,7 +22,12 @@ func (p *Pipeline) lookupDirector(w Wanted, t *titles.Title) (res tmdb.Result) {
 		year = *t.Year
 	}
 	names := append([]string{w.DisplayName(), w.Name, t.Name}, w.Aka...)
-	res, err := p.tmdb.Find(p.ctx, tmdb.Query{Series: t.Type == model.TypeSeries, Names: names, Year: year})
+	var err error
+	if w.TMDB != 0 { // the entry was made from a TMDB page: no guessing by the name
+		res, err = lookupByID(p.ctx, client, t.Type == model.TypeSeries, w.TMDB)
+	} else {
+		res, err = client.Find(p.ctx, tmdb.Query{Series: t.Type == model.TypeSeries, Names: names, Year: year})
+	}
 	if err != nil {
 		p.log.Warnf("director of %q: %v", w.DisplayName(), err)
 		return tmdb.Result{}
@@ -38,6 +44,34 @@ func (p *Pipeline) lookupDirector(w Wanted, t *titles.Title) (res tmdb.Result) {
 	t.OriginalName = originalNameIfDifferent(t.Name, res.OriginalName)
 	p.log.Infof("TMDB data of %q: director %q, description %t", w.DisplayName(), t.Director, t.Description != "")
 	return res
+}
+
+// searchNamesOf are the names a title is looked up by on TMDB: its name, its original name, and for a series the short form of a
+// long name ("Arabela se vrací" for "Arabela se vrací aneb Rumburak králem Říše pohádek"), which TMDB finds where it does not
+// find the long one. A film gets no short form, "Doraemon" would match every film of the series.
+func searchNamesOf(t model.Title) []string {
+	names := []string{t.Name}
+	if t.OriginalName != nil {
+		names = append(names, *t.OriginalName)
+	}
+	if t.Type != model.TypeSeries {
+		return names
+	}
+	for _, n := range append([]string(nil), names...) {
+		if i := strings.Index(n, " aneb "); i > 2 {
+			names = append(names, strings.TrimSpace(n[:i]))
+		}
+	}
+	return names
+}
+
+// lookupByID is Find for a title whose TMDB page is known.
+func lookupByID(ctx context.Context, c *tmdb.Client, series bool, id int) (tmdb.Result, error) {
+	info, err := c.Lookup(ctx, series, id)
+	if err != nil {
+		return tmdb.Result{}, err
+	}
+	return tmdb.Result{ID: id, Directors: info.Directors, Year: info.Year, Rating: info.Rating, Overview: info.Overview, OriginalName: info.OriginalName}, nil
 }
 
 // TMDBStore is implemented by a sink that remembers where a title is on TMDB.
@@ -65,12 +99,22 @@ func originalNameIfDifferent(name, original string) string {
 }
 
 // CanLookupDirectors tells whether a TMDB key is set.
-func (s *Service) CanLookupDirectors() bool { return s.p.tmdb != nil }
+func (s *Service) CanLookupDirectors() bool { return s.p.tmdb.Load() != nil }
+
+// SetTMDBKey replaces the TMDB key while the importer runs; an empty key switches the lookups off.
+func (s *Service) SetTMDBKey(key string) {
+	if key == "" {
+		s.p.tmdb.Store(nil)
+		return
+	}
+	s.p.tmdb.Store(tmdb.New(key))
+}
 
 // LookupDirectors fills in the missing directors of the titles in the catalog (in the background). It returns false when
 // the lookup is switched off or already running.
 func (s *Service) LookupDirectors() bool {
-	if s.p.tmdb == nil || !s.lookingUp.CompareAndSwap(false, true) {
+	client := s.p.tmdb.Load()
+	if client == nil || !s.lookingUp.CompareAndSwap(false, true) {
 		return false
 	}
 	go func() {
@@ -91,6 +135,10 @@ func (s *Service) lookUpAll(ctx context.Context) {
 
 // lookUpTitles looks up the missing directors of the given titles.
 func (s *Service) lookUpTitles(ctx context.Context, all []model.Title) {
+	client := s.p.tmdb.Load()
+	if client == nil {
+		return
+	}
 	var filled, unsure, none, failed int
 	for _, t := range all {
 		if ctx.Err() != nil {
@@ -99,30 +147,37 @@ func (s *Service) lookUpTitles(ctx context.Context, all []model.Title) {
 		if t.Type != model.TypeFilm && t.Type != model.TypeSeries {
 			continue
 		}
-		if hasText(t.Director) && hasText(t.Description) && hasText(t.OriginalName) && t.Year != nil && t.TmdbID != nil {
+		linked := t.TmdbID != nil || t.CsfdURL != nil && csfdLink(*t.CsfdURL) // ČSFD is the first source, TMDB only the backup
+		if hasText(t.Director) && hasText(t.Description) && t.Year != nil && linked && (hasText(t.OriginalName) || t.TmdbID == nil) {
 			continue
 		}
 		year := 0
 		if t.Year != nil {
 			year = *t.Year
 		}
-		names := []string{t.Name}
-		if t.OriginalName != nil {
-			names = append(names, *t.OriginalName)
+		names := searchNamesOf(t)
+		var res tmdb.Result
+		var err error
+		if t.TmdbID != nil { // the title is linked to its page on TMDB: no guessing by the name
+			res, err = lookupByID(ctx, client, t.Type == model.TypeSeries, *t.TmdbID)
+		} else {
+			res, err = client.Find(ctx, tmdb.Query{Series: t.Type == model.TypeSeries, Names: names, Year: year})
 		}
-		res, err := s.p.tmdb.Find(ctx, tmdb.Query{Series: t.Type == model.TypeSeries, Names: names, Year: year})
 		switch {
 		case errors.Is(err, tmdb.ErrAmbiguous):
 			unsure++
 			s.log.Warnf("director of %q: more than one match on TMDB, set it by hand", t.Name)
+			noteReview(ctx, "more than one match on TMDB, set the data by hand")
 			continue
 		case errors.Is(err, tmdb.ErrNoMatch):
 			none++
 			s.log.Warnf("director of %q: not found on TMDB", t.Name)
+			noteReview(ctx, "not found on TMDB")
 			continue
 		case err != nil:
 			failed++
 			s.log.Warnf("director of %q: %v", t.Name, err)
+			noteFail(ctx, "TMDB: %v", err)
 			if strings.Contains(err.Error(), "refused the key") {
 				return
 			}
@@ -135,6 +190,7 @@ func (s *Service) lookUpTitles(ctx context.Context, all []model.Title) {
 		if _, err := s.p.sink.Fill(ctx, t, found, NewImages(ctx, s.p.uploader(), "")); err != nil {
 			failed++
 			s.log.Warnf("director of %q: %v", t.Name, err)
+			noteFail(ctx, "saving: %v", err)
 			continue
 		}
 		if st, ok := s.p.sink.(TMDBStore); ok {

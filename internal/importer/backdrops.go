@@ -89,7 +89,11 @@ func (s *Service) backdropOf(ctx context.Context, store ImageStore, dir string, 
 		s.rescan.save()
 		s.rescan.mu.Unlock()
 	}
-	u, err := s.p.tmdb.Backdrop(ctx, tmdb.Query{Series: t.Type == model.TypeSeries, Names: names, Year: year})
+	client := s.p.tmdb.Load()
+	if client == nil {
+		return backdropFailed
+	}
+	u, err := client.Backdrop(ctx, tmdb.Query{Series: t.Type == model.TypeSeries, Names: names, Year: year})
 	switch {
 	case errors.Is(err, tmdb.ErrNoMatch) || errors.Is(err, tmdb.ErrAmbiguous):
 		// not remembered: a corrected name or year, or a new TMDB entry, is picked up by the next run
@@ -97,25 +101,30 @@ func (s *Service) backdropOf(ctx context.Context, store ImageStore, dir string, 
 		return backdropNone
 	case err != nil:
 		s.log.Warnf("rescan: poster of %q: %v", t.Name, err)
+		noteFail(ctx, "poster from TMDB: %v", err)
 		return backdropFailed
 	}
 	id := 1_800_000_000 + int(t.ID)
 	postersDir := filepath.Join(dir, "posters")
 	if err := os.MkdirAll(postersDir, 0o755); err != nil {
 		s.log.Warnf("rescan: poster of %q: %v", t.Name, err)
+		noteFail(ctx, "poster from TMDB: %v", err)
 		return backdropFailed
 	}
 	if err := download(ctx, u, filepath.Join(postersDir, fmt.Sprintf("%d.jpg", id))); err != nil {
 		s.log.Warnf("rescan: poster of %q: %v", t.Name, err)
+		noteFail(ctx, "poster from TMDB: %v", err)
 		return backdropFailed
 	}
 	poster := NewImages(ctx, s.p.uploader(), postersDir).Poster(id)
 	if poster == "" {
 		s.log.Warnf("rescan: poster of %q: the picture was not accepted", t.Name)
+		noteFail(ctx, "the picture of TMDB was not accepted")
 		return backdropFailed
 	}
 	if err := store.SetTitleImages(ctx, t.ID, poster, ""); err != nil {
 		s.log.Warnf("rescan: poster of %q: %v", t.Name, err)
+		noteFail(ctx, "poster from TMDB: %v", err)
 		return backdropFailed
 	}
 	if hasText(t.PosterFile) {

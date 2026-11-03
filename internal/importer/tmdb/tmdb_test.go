@@ -29,7 +29,9 @@ func fake(t *testing.T) *Client {
 		case "/search/tv":
 			_, _ = w.Write([]byte(`{"results":[{"id":9,"name":"Pan Karton","original_name":"Mr. Cardboard","first_air_date":"2017-01-01"}]}`))
 		case "/tv/9":
-			_, _ = w.Write([]byte(`{"created_by":[{"name":"Jan Novák"}]}`))
+			_, _ = w.Write([]byte(`{"name":"Pan Karton","created_by":[{"name":"Jan Novák"}],"episode_run_time":[11],"seasons":[{"season_number":0,"episode_count":2},{"season_number":1,"episode_count":13},{"season_number":2,"episode_count":26}]}`))
+		case "/tv/9/season/1":
+			_, _ = w.Write([]byte(`{"episodes":[{"episode_number":1,"name":"Kartonová zima"},{"episode_number":2,"name":"Epizoda 2"},{"episode_number":3,"name":" "}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -85,4 +87,66 @@ func TestBackdropIsTheSharpPosterOfASureMatch(t *testing.T) {
 	assert.ErrorIs(t, err, ErrAmbiguous, "no guessing")
 	_, err = c.Backdrop(context.Background(), Query{Names: []string{"Pan Karton"}, Series: true})
 	assert.ErrorIs(t, err, ErrNoMatch, "a title without a picture")
+}
+
+func TestSeasonsCountEpisodesWithoutSpecials(t *testing.T) {
+	got, err := fake(t).Seasons(context.Background(), 9)
+	require.NoError(t, err)
+	assert.Equal(t, map[int]int{1: 13, 2: 26}, got, "season 0 are specials")
+}
+
+func TestEpisodeNamesSkipTheOnesTMDBMadeUp(t *testing.T) {
+	got, err := fake(t).EpisodeNames(context.Background(), 9, 1)
+	require.NoError(t, err)
+	assert.Equal(t, map[int]string{1: "Kartonová zima"}, got)
+}
+
+func TestParseRef(t *testing.T) {
+	for _, tt := range []struct {
+		in     string
+		series bool
+		id     int
+		ok     bool
+	}{
+		{"https://www.themoviedb.org/tv/66222-mikulasovy-patalie", true, 66222, true},
+		{"https://www.themoviedb.org/movie/603-the-matrix?language=cs-CZ", false, 603, true},
+		{"themoviedb.org/TV/9/seasons", true, 9, true},
+		{" tv/66222 ", true, 66222, true},
+		{"movie:603", false, 603, true},
+		{"https://www.themoviedb.org/person/287-brad-pitt", false, 0, false},
+		{"Pat a Mat", false, 0, false},
+	} {
+		series, id, err := ParseRef(tt.in)
+		assert.Equal(t, tt.ok, err == nil, tt.in)
+		if tt.ok {
+			assert.Equal(t, tt.series, series, tt.in)
+			assert.Equal(t, tt.id, id, tt.in)
+		}
+	}
+}
+
+func TestLookupGivesTheUsualLengthOfAnEpisode(t *testing.T) {
+	info, err := fake(t).Lookup(context.Background(), true, 9)
+	require.NoError(t, err)
+	assert.Equal(t, 11, info.EpisodeMin)
+	assert.Equal(t, map[int]int{1: 13, 2: 26}, info.Seasons)
+}
+
+func TestMatchIDDoesNotNeedACreatorOrADescription(t *testing.T) {
+	c := fake(t) // the series 9 has creators, the film "Píseň moře" has credits; this one has nothing but a name
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/search/tv" {
+			_, _ = w.Write([]byte(`{"results":[{"id":95860,"name":"Z deníku žáka III.B aneb Edudant a Francimor","original_name":"Z deníku žáka III.B aneb Edudant a Francimor","first_air_date":"1993-01-01"}]}`))
+			return
+		}
+		http.NotFound(w, r) // no credits, no description
+	}))
+	defer srv.Close()
+	c.Base = srv.URL
+	q := Query{Series: true, Names: []string{"Edudant a Francimor", "Z deníku žáka III.B aneb Edudant a Francimor"}, Year: 1993}
+	_, err := c.Find(context.Background(), q)
+	assert.Error(t, err, "Find wants a creator or a description")
+	id, err := c.MatchID(context.Background(), q)
+	require.NoError(t, err)
+	assert.Equal(t, 95860, id)
 }

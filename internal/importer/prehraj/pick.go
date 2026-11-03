@@ -29,10 +29,14 @@ var (
 	reLeadStrip = regexp.MustCompile(`^\s*\(?\d{1,3}\)?\s*[.\-–)]\s*`)
 	reTrailYear = regexp.MustCompile(`\s+(?:19|20)\d{2}$`)
 	reParenNum  = regexp.MustCompile(`\((\d{1,3})\)`)
-	reNoise     = regexp.MustCompile(`(?i)\b(s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3}|\d{3,4}p|cs|cz|czech|dabing|dab|dvbt|dvb-t|hd|hdtv|avi|mpg|mp4|mkv|romin|webrip|dvdrip)\b|\(romin\)|_`)
+	reNoise     = regexp.MustCompile(`(?i)(?:x26[45]|xvid)[ -]+[A-Za-z]+\b|\b(s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3}|\d{3,4}p|cs|cz|czech|dabing|dab|dvbt|dvb-t|hd|hdtv|avi|mpg|mp4|mkv|romin|webrip|dvdrip|tv[ _.-]?seri[aá]l|tvrip|x26[45]|h\.?26[45]|xvid|divx|blu-?ray|brrip|bdrip|czdab|dd\d(?:[ .]\d)?|\d{3,4}x\d{3,4}|by\s+ugare)\b|\(romin\)|\[[^\]]*\]|_`)
 	reDub       = regexp.MustCompile(`(?i)\b(cs|cz|dabing|dab|cesky|česky)\b|cz[ _-]?dab|dvbt_cz`)
 	reQuality   = regexp.MustCompile(`(?i)\b(\d{3,4})p\b`)
-	reBad       = regexp.MustCompile(`(?i)\b(trailer|upoutávka|upoutavka|ukázka|ukazka|sample|making of|rozhovor|kompletní|kompletni|všechny díly|vsechny dily|řada|horor|thriller|erotický|erotika|porno)\b`)
+	reDots      = regexp.MustCompile(`(\p{L})\.(\p{L})`)
+	reLeadTag   = regexp.MustCompile(`(?i)^\s*(?:cz|cs|czech)[ ._-]+`)
+	// reNotEpisode: a recording that holds a whole series or a feature film, never one episode of it.
+	reNotEpisode = regexp.MustCompile(`(?i)\bkomplet\b|\bcel[áa] s[ée]rie\b|\bcela serie\b|\b\d+\s*d[ií]l[uů]\b|\bthe movie\b|\beiga\b`)
+	reBad        = regexp.MustCompile(`(?i)\b(trailer|upoutávka|upoutavka|ukázka|ukazka|sample|making of|rozhovor|kompletní|kompletni|všechny díly|vsechny dily|řada|horor|thriller|erotický|erotika|porno)\b`)
 )
 
 // Episode is a recognized episode (season 0 = unknown).
@@ -115,13 +119,14 @@ func isPunct(w string) bool { return strings.Trim(w, "-–—.:,_") == "" }
 // episodeName removes from the recording name the series name (any of the phrases in phrases, only from the start),
 // episode numbers and technical markers; the rest is the episode name.
 func episodeName(phrases []string, title string, ep Episode) string {
-	s := reLeadStrip.ReplaceAllString(title, "")
+	s := reLeadStrip.ReplaceAllString(reLeadTag.ReplaceAllString(title, ""), "")
 	if !strings.Contains(s, " ") && strings.Count(s, ".") >= 2 { // "Jak.Mach.A.Sebestova.1998": dots instead of spaces
 		s = strings.ReplaceAll(s, ".", " ")
 	}
 	if !strings.Contains(s, " ") && strings.Count(s, "-") >= 2 { // "Vydrysek-Ocem-zpiva-reka.Title13": hyphens instead of spaces
 		s = strings.NewReplacer("-", " ", ".", " ").Replace(s)
 	}
+	s = reDots.ReplaceAllString(reDots.ReplaceAllString(s, "$1 $2"), "$1 $2") // "Mikulášovy.patálie.Válka": dots between words
 	part := ""
 	if m := reTitleN.FindStringSubmatch(s); m != nil { // a DVD track: all have the same name, the number tells them apart
 		part, s = " (část "+strconv.Itoa(atoi(m[1]))+")", reTitleN.ReplaceAllString(s, " ")
@@ -133,7 +138,7 @@ func episodeName(phrases []string, title string, ep Episode) string {
 	}
 	var words []string
 	for _, w := range strings.Fields(s) {
-		if !isPunct(w) {
+		if w = strings.TrimLeft(w, "."); !isPunct(w) {
 			words = append(words, w)
 		}
 	}
@@ -146,7 +151,7 @@ func episodeName(phrases []string, title string, ep Episode) string {
 			}
 		}
 		i := 0
-		for ; i < len(words) && i < len(pw) && fold(strings.Trim(words[i], ":,-")) == fold(strings.Trim(pw[i], ":,-")); i++ {
+		for ; i < len(words) && i < len(pw) && fold(strings.Trim(words[i], ".:,-")) == fold(strings.Trim(pw[i], ".:,-")); i++ {
 		}
 		if i == len(pw) && i > best {
 			best = i
@@ -270,4 +275,25 @@ func editDistance(a, b string) int {
 		prev = cur
 	}
 	return prev[len(rb)]
+}
+
+// reSlugName matches a name that is a leftover of a file name made of lower-case words and hyphens, cut by a bracket
+// ("o-hajnem-robatkovi) 13 jak se pan kotrc").
+var reSlugName = regexp.MustCompile(`^[a-z][a-z0-9 -]*\)`)
+
+// LooksLikeFileName tells whether an episode name is a leftover of a file name (a codec, a language mark, an uploader, a
+// resolution…) and not a name of the episode.
+func LooksLikeFileName(name string) bool {
+	return reNoise.MatchString(name) || reSlugName.MatchString(name)
+}
+
+// EpisodeCode reads "S01E03" or "1x03" from a recording name or a link: the season and the number of the episode.
+func EpisodeCode(s string) (season, number int, ok bool) {
+	if m := reSxE.FindStringSubmatch(s); m != nil {
+		return atoi(m[1]), atoi(m[2]), true
+	}
+	if m := reNxM.FindStringSubmatch(s); m != nil {
+		return atoi(m[1]), atoi(m[2]), true
+	}
+	return 0, 0, false
 }

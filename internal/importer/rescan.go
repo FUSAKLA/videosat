@@ -176,13 +176,17 @@ func (s *Service) runRescan(ctx context.Context, o RescanOptions) {
 	if o.Images {
 		s.rescan.update(func(st *RescanStatus) { st.Phase = "images" })
 		s.refreshImages(ctx, items, bad)
-		if s.p.tmdb != nil {
+		if s.p.tmdb.Load() != nil {
 			s.refreshBackdrops(ctx, scope)
 		}
 	}
-	if o.Metadata && s.p.tmdb != nil {
+	if o.Metadata {
 		s.rescan.update(func(st *RescanStatus) { st.Phase, st.Done, st.Total = "metadata", 0, len(scope) })
-		s.lookUpTitles(ctx, scope)
+		s.fillFromCSFD(ctx, scope) // ČSFD first, TMDB completes what is still missing
+		if s.p.tmdb.Load() != nil {
+			s.lookUpTitles(ctx, scope)
+		}
+		s.fillEpisodeNames(ctx, scope)
 	}
 }
 
@@ -201,6 +205,7 @@ func (s *Service) checkLinks(ctx context.Context, o RescanOptions, scope []model
 			broken = append(broken, BrokenLink{TitleID: it.title.ID, Title: it.title.Name, Where: it.where(), URL: it.url, Reason: reason})
 			bad[it.key()] = true
 			s.log.Warnf("rescan: %s (%s): %s", it.title.Name, it.where(), reason)
+			noteFail(ctx, "%s: %s (%s)", it.where(), it.url, reason)
 		}
 		s.rescan.update(func(st *RescanStatus) { st.Done++ })
 	}
@@ -318,6 +323,7 @@ func (s *Service) refreshOne(ctx context.Context, store ImageStore, widths map[s
 	rec := prehraj.Result{ID: id, Title: it.title.Name, Thumb: prehraj.ThumbURL(it.url)}
 	if err := prehraj.DownloadAssets(dir, rec); err != nil {
 		s.log.Warnf("rescan: images of %s (%s): %v", it.title.Name, it.where(), err)
+		noteFail(ctx, "images of %s: %v", it.where(), err)
 	}
 	img := NewImages(ctx, s.p.uploader(), filepath.Join(dir, "posters"))
 	var newPoster, newPreview string
@@ -351,6 +357,7 @@ func (s *Service) refreshOne(ctx context.Context, store ImageStore, widths map[s
 	}
 	if err != nil {
 		s.log.Warnf("rescan: images of %s (%s): %v", it.title.Name, it.where(), err)
+		noteFail(ctx, "saving the images of %s: %v", it.where(), err)
 		return
 	}
 	if newPoster != "" && hasText(oldPoster) {

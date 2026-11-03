@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,17 +21,6 @@ import (
 )
 
 func film(name string) Wanted { return Wanted{Want: prehraj.Want{Name: name, Kind: "film"}} }
-
-func newWantedList(t *testing.T) *WantedList {
-	t.Helper()
-	store, err := db.Open(context.Background(), ":memory:")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close() })
-	l := &WantedList{store: store}
-	_, err = l.Reload(context.Background())
-	require.NoError(t, err)
-	return l
-}
 
 func TestParseWanted(t *testing.T) {
 	tests := []struct {
@@ -67,94 +57,6 @@ func TestParseWantedYAMLFields(t *testing.T) {
 	assert.Equal(t, []string{"short"}, w.Exclude)
 }
 
-func TestWantedListSavesRenamesAndDeletes(t *testing.T) {
-	ctx := context.Background()
-	l := newWantedList(t)
-	_, err := l.Save(ctx, "", Wanted{Want: prehraj.Want{Name: " Totoro ", Kind: "film", Aka: []string{"", " Tonari "}}, Source: "auto"})
-	require.NoError(t, err)
-	_, err = l.Save(ctx, "", film("Kiki"))
-	require.NoError(t, err)
-
-	all := l.All()
-	require.Len(t, all, 2)
-	assert.Equal(t, "Totoro", all[0].Name, "the order of entry is kept")
-	assert.Equal(t, []string{"Tonari"}, all[0].Aka, "blank items are dropped")
-	assert.Empty(t, all[0].Source, "auto is the default and is not stored")
-
-	// a renamed title replaces the old entry and keeps its place
-	old := all[0].Key()
-	renamed := all[0]
-	renamed.Name = "Můj soused Totoro"
-	_, err = l.Save(ctx, old, renamed)
-	require.NoError(t, err)
-	all = l.All()
-	require.Len(t, all, 2)
-	assert.Equal(t, "Můj soused Totoro", all[0].Name)
-
-	require.NoError(t, l.Delete(ctx, all[1].Key()))
-	assert.Len(t, l.All(), 1)
-}
-
-func TestWantedListRejectsAnInvalidEntry(t *testing.T) {
-	l := newWantedList(t)
-	_, err := l.Save(context.Background(), "", Wanted{Want: prehraj.Want{Name: "X", Kind: "video"}})
-	assert.Error(t, err)
-	assert.Empty(t, l.All())
-}
-
-func TestWantedListImportsAndExportsYAML(t *testing.T) {
-	ctx := context.Background()
-	l := newWantedList(t)
-	n, err := l.ImportYAML(ctx, "- {name: Totoro, kind: film, year: 1988}\n- {name: Shaun, kind: series}\n")
-	require.NoError(t, err)
-	assert.Equal(t, 2, n)
-
-	// importing again replaces instead of duplicating
-	_, err = l.ImportYAML(ctx, "- {name: Totoro, kind: film, year: 1989}\n")
-	require.NoError(t, err)
-	assert.Len(t, l.All(), 2)
-	assert.Equal(t, 1989, l.All()[0].Year)
-
-	text, err := l.ExportYAML()
-	require.NoError(t, err)
-	back, err := parseWanted([]byte(text))
-	require.NoError(t, err)
-	assert.Equal(t, l.All(), back)
-
-	_, err = l.ImportYAML(ctx, "- {name: Bad, kind: nonsense}\n")
-	assert.Error(t, err)
-	assert.Len(t, l.All(), 2, "an invalid list changes nothing")
-}
-
-func TestStateSkipsFinishedEntriesAndRetriesTheRest(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.json")
-	s, err := loadState(path)
-	require.NoError(t, err)
-	done, failed := film("Hotovo"), film("Chyba")
-	require.True(t, s.Register(done, false))
-	require.True(t, s.Register(failed, false))
-	s.Update(done.Key(), func(e *Entry) { e.Status = statusDone })
-	s.Update(failed.Key(), func(e *Entry) { e.Status = statusError })
-
-	again, err := loadState(path)
-	require.NoError(t, err)
-	assert.False(t, again.Register(done, false), "an imported title must not be worked on again")
-	assert.True(t, again.Register(failed, false), "a failed title must be retried")
-	assert.True(t, again.Register(done, true), "but a request to process it again is honoured")
-}
-
-func TestStateTurnsLeftoversOfAStoppedRunIntoRetriableEntries(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.json")
-	s, _ := loadState(path)
-	w := film("Film")
-	s.Register(w, false)
-	s.Update(w.Key(), func(e *Entry) { e.Status = statusSearching })
-
-	again, err := loadState(path)
-	require.NoError(t, err)
-	assert.True(t, again.Register(w, false), "an entry that was being worked on when the server stopped has to be worked on again")
-}
-
 // fakeSink records what the pipeline asks the catalog for.
 type fakeSink struct {
 	catalog   []model.Title
@@ -188,8 +90,7 @@ func (f *fakeSink) Fill(_ context.Context, have model.Title, _ titles.Title, _ *
 func newTestPipeline(t *testing.T, sink Sink) (*Pipeline, *State) {
 	t.Helper()
 	dir := t.TempDir()
-	state, err := loadState(filepath.Join(dir, "state.json"))
-	require.NoError(t, err)
+	state := newState()
 	return NewPipeline(Config{Dir: dir}, sink, state, NewLog(10, nil)), state
 }
 
@@ -302,8 +203,9 @@ func TestLookUpAllFillsOnlyTheSureDirectorsOfTitlesWithoutOne(t *testing.T) {
 		{ID: 3, Type: model.TypeFilm, Name: "Neznámý film"},
 	}}}
 	p, _ := newTestPipeline(t, sink)
-	p.tmdb = tmdb.New("key")
-	p.tmdb.Base, p.tmdb.Pause = srv.URL, 0
+	client := tmdb.New("key")
+	client.Base, client.Pause = srv.URL, 0
+	p.tmdb.Store(client)
 	s := &Service{p: p, log: p.log}
 
 	s.lookUpAll(context.Background())
@@ -345,51 +247,63 @@ func TestRescanReportsBrokenLinksAndKeepsTheResultsOfOtherTitles(t *testing.T) {
 	assert.Empty(t, s2.RescanStatus().Broken, "the link works again")
 }
 
-func TestPausedTitleIsSkippedAndResumedWithoutASecondTask(t *testing.T) {
-	p, state := newTestPipeline(t, &fakeSink{})
-	w := Wanted{Want: prehraj.Want{Name: "Film", Kind: "film"}}
-	require.True(t, p.Enqueue(w))
-	assert.False(t, p.Pause("film:neexistuje"), "an unknown key")
-
-	require.True(t, p.Pause(w.Key()))
-	e, _ := state.Get(w.Key())
-	assert.Equal(t, statusPaused, e.Status)
-	assert.False(t, p.Enqueue(w), "a paused title is not queued by the plain enqueue")
-
-	require.True(t, p.Reprocess(w, false), "trying again resumes it")
-	e, _ = state.Get(w.Key())
-	assert.Equal(t, statusQueued, e.Status)
-	assert.Len(t, p.dafQ, 1, "the task that was in the queue is used, there is no second one")
-
-	require.True(t, p.Pause(w.Key()))
-	<-p.dafQ
-	assert.True(t, p.skipPaused(w), "its turn comes: it is skipped")
-	e, _ = state.Get(w.Key())
-	assert.Equal(t, statusPaused, e.Status)
-	p.Wait()
-	assert.True(t, p.Reprocess(w, false), "and can be tried again after that")
+func TestLogFilter(t *testing.T) {
+	l := NewLog(10, nil)
+	l.Debugf("request budget")
+	l.Infof("Pan Tau: searching")
+	l.Warnf("Pan Tau: HTTP 500")
+	l.Errorf("Mia a Migu: nothing found")
+	assert.Len(t, Filter(l.Lines(), "", "", time.Time{}, 0), 4)
+	assert.Len(t, Filter(l.Lines(), LevelWarn, "", time.Time{}, 0), 2)
+	got := Filter(l.Lines(), LevelInfo, "pan tau", time.Time{}, 0)
+	assert.Len(t, got, 2)
+	assert.Equal(t, "Pan Tau: HTTP 500", got[1].Text)
+	assert.Len(t, Filter(l.Lines(), "", "", time.Time{}, 1), 1)
+	assert.Empty(t, Filter(l.Lines(), "", "", time.Now().Add(time.Hour), 0))
 }
 
-func TestRestartResumesTheQueueButNotWhatFailedOrWasPaused(t *testing.T) {
-	p, state := newTestPipeline(t, &fakeSink{})
-	list := newWantedList(t)
-	ctx := context.Background()
-	for _, n := range []string{"Fronta", "Nenalezeno", "Pozastaveno", "Nové"} {
-		_, err := list.Save(ctx, "", film(n))
-		require.NoError(t, err)
-	}
-	for key, st := range map[string]string{"film:fronta": statusInterrupted, "film:nenalezeno": statusNotFound, "film:pozastaveno": statusPaused} {
-		state.m[key] = &Entry{Key: key, Name: key, Kind: "film", Status: st}
-	}
-	s := &Service{p: p, wanted: list, log: p.log}
+func TestLogFileHoldsTheHistorySinceStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "import.log")
+	l, err := OpenLog(path, 2, nil)
+	require.NoError(t, err)
+	l.Infof("one")
+	l.Warnf("two")
+	l.Errorf("three")
+	assert.Len(t, l.Lines(), 2) // the progress page keeps only the last two
+	assert.Len(t, l.Search("", "", time.Time{}, 0), 3)
+	assert.Len(t, l.Search(LevelWarn, "", time.Time{}, 0), 2)
 
-	assert.Equal(t, 1, s.resume(false), "only what was in the queue goes back to it")
-	e, _ := state.Get("film:fronta")
-	assert.Equal(t, statusQueued, e.Status)
-	e, _ = state.Get("film:nenalezeno")
-	assert.Equal(t, statusNotFound, e.Status, "a title that was not found is not searched again by every restart")
-	e, _ = state.Get("film:pozastaveno")
-	assert.Equal(t, statusPaused, e.Status)
+	l2, err := OpenLog(path, 2, nil) // a restart starts with an empty log
+	require.NoError(t, err)
+	assert.Empty(t, l2.Search("", "", time.Time{}, 0))
+}
 
-	assert.Equal(t, 1, s.resume(true), "with autostart also what was never tried (the queued one is not queued twice)")
+func TestApplyTMDBShow(t *testing.T) {
+	ep := func(n int, name string) titles.Episode { return titles.Episode{Number: n, Name: name, URL: "u"} }
+	j := job{
+		title: titles.Title{Type: model.TypeSeries, Seasons: []titles.Season{
+			{Number: 1, Episodes: []titles.Episode{ep(1, "Díl 1"), ep(2, "Pravý název"), ep(30, "Díl 30")}},
+			{Number: 20, Episodes: []titles.Episode{ep(57, "Díl 57")}},
+		}, Meta: &titles.Meta{FilmIDs: []int{10, 11, 12, 13}}},
+		recs: []prehraj.Result{{ID: 10}, {ID: 11}, {ID: 12}, {ID: 13}},
+	}
+	notes := applyShow(&j, "TMDB", map[int]int{1: 26, 2: 26}, map[int]map[int]string{1: {1: "Kartonová zima", 2: "Jiný název", 30: "Nikdy"}})
+	require.Len(t, j.title.Seasons, 1, "season 20 is not on TMDB")
+	eps := j.title.Seasons[0].Episodes
+	assert.Equal(t, "Kartonová zima", eps[0].Name, "the made-up name is replaced")
+	assert.Equal(t, "Pravý název", eps[1].Name, "a real name stays")
+	assert.Equal(t, []int{10, 11, 12}, j.title.Meta.FilmIDs, "the film ids follow the episodes")
+	assert.Equal(t, []int{10, 11, 12}, []int{j.recs[0].ID, j.recs[1].ID, j.recs[2].ID})
+	assert.Len(t, j.recs, 3)
+	assert.Len(t, notes, 2, "the left out season and the episode above the count")
+}
+
+func TestApplyTMDBShowKeepsABigSeasonTMDBDoesNotKnow(t *testing.T) {
+	var eps []titles.Episode
+	for i := 1; i <= 10; i++ {
+		eps = append(eps, titles.Episode{Number: i, Name: "x", URL: "u"})
+	}
+	j := job{title: titles.Title{Type: model.TypeSeries, Seasons: []titles.Season{{Number: 1, Episodes: eps[:5]}, {Number: 2, Episodes: eps}}}}
+	applyShow(&j, "TMDB", map[int]int{1: 40}, nil) // TMDB keeps the whole series in one season
+	assert.Len(t, j.title.Seasons, 2)
 }

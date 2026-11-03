@@ -120,6 +120,13 @@ func (s *StoreSink) Fill(ctx context.Context, have model.Title, found titles.Tit
 		in.Director, changed = &found.Director, true
 		added = append(added, "director")
 	}
+	if !hasText(have.CsfdURL) && found.CsfdURL != "" {
+		in.CsfdURL, in.CsfdPercent, changed = &found.CsfdURL, found.CsfdPercent, true
+		added = append(added, "ČSFD link")
+	} else if have.CsfdPercent == nil && found.CsfdPercent != nil && hasText(have.CsfdURL) {
+		in.CsfdPercent, changed = found.CsfdPercent, true
+		added = append(added, "ČSFD rating")
+	}
 	if len(have.Collections) == 0 && found.Collection != "" { // not again after the collection was taken off on purpose
 		in.Collections, changed = []string{found.Collection}, true
 		added = append(added, "collection")
@@ -292,6 +299,45 @@ func (s *StoreSink) SetEpisodeImages(ctx context.Context, titleID, episodeID int
 	return db.ErrNotFound
 }
 
+// SetTitleURL changes the link of a film; the runtime (minutes) is stored only when the film has none (0 leaves it).
+func (s *StoreSink) SetTitleURL(ctx context.Context, id int64, url string, runtime int) error {
+	t, err := s.Store.GetTitle(ctx, id)
+	if err != nil {
+		return err
+	}
+	in := t.Input()
+	in.URL = &url
+	if runtime > 0 && in.RuntimeMin == nil {
+		in.RuntimeMin = &runtime
+	}
+	if err := s.Store.UpdateTitle(ctx, id, in); err != nil {
+		return err
+	}
+	return s.reload(ctx)
+}
+
+// SetEpisodeURL changes the link of an episode of the title.
+func (s *StoreSink) SetEpisodeURL(ctx context.Context, titleID, episodeID int64, url string) error {
+	t, err := s.Store.GetTitle(ctx, titleID)
+	if err != nil {
+		return err
+	}
+	for _, se := range t.Seasons {
+		for _, e := range se.Episodes {
+			if e.ID != episodeID {
+				continue
+			}
+			in := e.Input()
+			in.URL = url
+			if err := s.Store.UpdateEpisode(ctx, episodeID, in); err != nil {
+				return err
+			}
+			return s.reload(ctx)
+		}
+	}
+	return db.ErrNotFound
+}
+
 // DropMedia deletes media files that nothing uses any more; the ones still in use are left (that is not an error).
 func (s *StoreSink) DropMedia(ctx context.Context, files ...string) {
 	for _, f := range files {
@@ -299,4 +345,15 @@ func (s *StoreSink) DropMedia(ctx context.Context, files ...string) {
 			_ = s.Media.Delete(ctx, f)
 		}
 	}
+}
+
+// SetEpisodeName renames an episode of the catalog (see EpisodeNamer).
+func (s *StoreSink) SetEpisodeName(ctx context.Context, id int64, name string) error {
+	ep, err := s.Store.GetEpisode(ctx, id)
+	if err != nil {
+		return err
+	}
+	in := ep.Input()
+	in.Name = &name
+	return s.Store.UpdateEpisode(ctx, id, in)
 }
