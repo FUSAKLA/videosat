@@ -3,7 +3,7 @@
 Malá domácí aplikace: katalog filmů, seriálů a videí (název, metadata, obrázek, odkaz na originální web). Video vždy přehrává originální web (přehraj.to, DAFilms…) po kliknutí na odkaz.
 
 **Co je:** jedna binárka v Go + SQLite + složka s médii. Stránky (katalog pro projektor, administrace) se renderují na serveru, klientský JS je jen hover náhled, našeptávač a posun dlouhých názvů. REST API pro agenta.
-**Co není:** přehrávač, proxy, stahování videí. Hledání a doplňování obsahu dělá importér a agent (viz [SKILLS.md](SKILLS.md)). Odchozí HTTP požadavky dělá jen importér titulů (viz Import titulů).
+**Konfigurace:** téměř všechno se nastavuje v administraci (Nastavení) nebo přes API (`/api/v1/config`); proměnné prostředí jsou jen výchozí hodnoty a PIN s tokenem se nastaví při prvním spuštění. **Co není:** proxy a stahování videí ve výchozím stavu. Volitelně (`KATALOG_VIDEO_DIR`) jde u vybraných titulů uložit video z přehraj.to na disk Pi a přehrát ho vlastním přehrávačem, viz [docs/local-video.md](docs/local-video.md). Hledání a doplňování obsahu dělá importér a agent (viz [SKILLS.md](SKILLS.md)). Odchozí HTTP požadavky dělá jen importér titulů (viz Import titulů).
 
 Návrh je v [DESIGN.md](DESIGN.md), důvody rozhodnutí v [DECISIONS.md](DECISIONS.md), jak katalog plnit agentem v [SKILLS.md](SKILLS.md).
 
@@ -12,7 +12,7 @@ Návrh je v [DESIGN.md](DESIGN.md), důvody rozhodnutí v [DECISIONS.md](DECISIO
 Potřeba: Go (viz `go.mod`), bez CGO.
 
 ```bash
-make run       # server na http://localhost:8080 (klíč k TMDB: řádek KATALOG_TMDB_KEY=... v souboru .env.local, ten je v .gitignore)
+make run       # server na http://localhost:8080, lokální videa se ukládají do dev-data/video (klíč k TMDB: řádek KATALOG_TMDB_KEY=... v souboru .env.local, ten je v .gitignore)
 make test      # go vet, gofmt, go test
 ```
 
@@ -37,22 +37,24 @@ make test      # go vet, gofmt, go test
 | `KATALOG_MAX_BACKGROUND_UPLOAD_BYTES` | 20 MB | největší nahrávaný soubor pozadí; server ho zmenší na limity výše |
 | `KATALOG_IMPORT` | `true` | zapne import titulů (seznam „co chceme“, hledání na DAFilms a přehraj.to, doplnění katalogu); data v `<data>/import/` |
 | `KATALOG_TMDB_KEY` | (prázdné) | klíč k themoviedb.org (API klíč nebo read access token); importér pak doplňuje režii a v administraci Tituly je v menu „…“ akce „Aktualizovat metadata“ |
-| `KATALOG_IMPORT_AUTOSTART` | `false` | po startu serveru rovnou zpracuje nehotové položky seznamu (jinak jen na požádání z administrace nebo API) |
+| `KATALOG_STREAM` | `true` | ▶ u titulů z přehraj.to otevře vlastní přehrávač katalogu, který video pustí přímo z přehraj.to (server jen přečte stránku nahrávky); když to nevyjde, otevře se originál. U seriálu jsou v přehrávači tlačítka Předchozí a Další a další díl naváže sám; `false` ho vypne a ▶ pak vede na originál. Výchozí hodnota, v administraci (Nastavení → Videa) jde přepnout za běhu |
+| `KATALOG_VIDEO_DIR` | (prázdné) | výchozí složka (externí disk) pro lokálně uložená videa; stahování se tím zapne. Jde změnit za běhu v administraci (Nastavení → Videa) a uložené nastavení má přednost (viz [docs/local-video.md](docs/local-video.md)) |
+| `KATALOG_VIDEO_MAX_GB` | (bez stropu) | strop místa pro uložená videa v GB |
 
 Bez PINu a tokenu se server nespustí. Příkazy: `katalog serve | backup <soubor> | version`.
 
-## Build a nasazení na Raspberry Pi 3 (ARMv7)
+## Build a nasazení na Raspberry Pi 3B (Raspberry Pi OS Lite, 64bitový)
 
 ```bash
-make build                      # dist/katalog-armv7 (CGO_ENABLED=0 GOARCH=arm GOARM=7)
-make build-arm64                # volitelně pro 64bitový systém
+make build-arm64                # dist/katalog-arm64 (CGO_ENABLED=0 GOARCH=arm64), to nasazuje make deploy
+make build                      # volitelně pro 32bitový systém: dist/katalog-armv7 (GOARCH=arm GOARM=7)
 make deploy HOST=pi@<IP>        # nahraje, restartuje, při selhání vrátí předchozí verzi
-make test-on-pi HOST=pi@<IP>    # testy přeložené pro ARMv7 spustí na Pi
+make test-on-pi HOST=pi@<IP>    # testy přeložené pro arm64 spustí na Pi
 ```
 
 První instalace na Pi:
 
-1. Ověř SQLite na zařízení: `CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -o spike ./cmd/spike`, zkopíruj na Pi a spusť `./spike` (čekej `SPIKE OK`).
+1. Ověř SQLite na zařízení: `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o spike ./cmd/spike`, zkopíruj na Pi a spusť `./spike` (čekej `SPIKE OK`).
 2. Uživatel a složky: `sudo useradd -r -s /usr/sbin/nologin katalog && sudo mkdir -p /var/lib/katalog /var/backups/katalog && sudo chown katalog: /var/lib/katalog /var/backups/katalog`.
 3. Konfigurace: `deploy/katalog.env.example` → `/etc/katalog.env` (`chmod 600`), nastav PIN a token (`openssl rand -hex 24`).
 4. Binárka do `/usr/local/bin/katalog`, soubory z `deploy/` do `/etc/systemd/system/`, pak `sudo systemctl enable --now katalog katalog-backup.timer`.
@@ -111,15 +113,16 @@ deploy/            systemd, nasazení (deploy.sh), kouřový test (smoke.sh)
 
 ## Import titulů
 
-Administrace má stránku **Fronta** (`/admin/importer`): seznam toho, co chceme mít v katalogu (film nebo seriál, další názvy, rok, štítky, dabing, …). Server každou položku najde na DAFilms (sekce Junior) a pak na přehraj.to, stáhne obrázky, ze snímků záznamu složí GIF náhled a doplní katalog. Kolekce se spravují v seznamu **Tituly**: zaškrtni tituly a „Přidat vybrané do kolekce“; kolekce je v řádku fialový odznak s ×, kterým titul z kolekce vyřadíš. Titul může být ve více kolekcích. Přidávání a úprava položek je na samostatné záložce **Přidat** (`/admin/importer/add`): jedno textové pole (seriál označ na konci „(seriál)“) a rozbalovací „Rozšířené“ s podrobným nastavením a YAML. Stránka Import ukazuje frontu a u každé položky, co v katalogu už je a co chybí (plakát, preview, délka, díly), a umí vybrané položky zpracovat znovu. Seznam se dá plnit i přes API:
+Administrace má stránku **Fronta** (`/admin/importer`): seznam toho, co chceme mít v katalogu (film nebo seriál, další názvy, rok, štítky, dabing, …). Server každou položku najde na DAFilms (sekce Junior) a pak na přehraj.to, stáhne obrázky, ze snímků záznamu složí GIF náhled a doplní katalog. Kolekce se spravují v seznamu **Tituly**: zaškrtni tituly a „Přidat vybrané do kolekce“; kolekce je v řádku fialový odznak s ×, kterým titul z kolekce vyřadíš. Titul může být ve více kolekcích. Přidávání a úprava položek je na samostatné záložce **Přidat** (`/admin/importer/add`): jedno textové pole, do kterého vložíš **odkazy na filmy a seriály na csfd.cz nebo themoviedb.org** (jeden na řádek; TMDB potřebuje `KATALOG_TMDB_KEY`): z odkazu se vezme druh, název, rok a další názvy a odkaz se u položky uchová jako zdroj. ČSFD navíc dá anotaci, hodnocení, u seriálu počty dílů v řadách a názvy dílů, a titul propojí s ČSFD. ČSFD nemá API: server čte HTML stránky filmu (a stránky řad), vždy jen tu, na kterou odkazuješ, s pauzou a pod vlastním názvem; vyhledávání na ČSFD se nepoužívá (zakazuje ho `robots.txt`). Obyčejný název (seriál označ na konci „(seriál)“) jde taky, ale hledá hůř. Záložka „Podrobně“ má podrobné nastavení a YAML. Stránka Import ukazuje frontu a u každé položky, co v katalogu už je a co chybí (plakát, preview, délka, díly). U seriálu z odkazu na ČSFD nebo TMDB zná i očekávaný počet dílů, takže ukáže „34 z 69“ a co přesně chybí (např. „díly 2 z 13 (chybí 1x3-13)“); když má přehraj.to jen část dílů, zůstane položka v „Chybí něco“ a opakované zpracování doplní jen to, co přibylo, a umí vybrané položky zpracovat znovu. Seznam se dá plnit i přes API:
 
 ```bash
 kat -X POST -H 'Content-Type: application/json' "$KATALOG_URL/api/v1/wanted" \
-    -d '{"name": "Můj soused Totoro", "kind": "film", "year": 1988, "dub": true, "min_min": 60}'
-kat -X POST "$KATALOG_URL/api/v1/wanted/process"      # zařadí všechno nehotové; hledá se na pozadí
-kat "$KATALOG_URL/api/v1/wanted"                       # stav a to, co chybí
+    -d '{"link": "https://www.themoviedb.org/movie/8392-tonari-no-totoro", "dub": true}'   # nebo ručně: {"name": "Můj soused Totoro", "kind": "film", "year": 1988}
+kat "$KATALOG_URL/api/v1/tmdb/search?q=totoro"         # návrhy z TMDB s adresou, kterou vložit jako link
+kat "$KATALOG_URL/api/v1/wanted"                       # co je ve frontě (čeká, běží, selhalo); hotové zmizí
+kat -X POST "$KATALOG_URL/api/v1/wanted/process"      # zařadí znovu to, co selhalo nebo chce kontrolu
 ```
 
-**Aktualizace vybraných titulů:** v seznamu **Tituly** zaškrtni tituly a v menu „…“ vyber akci (i ve formuláři jednoho titulu): „Zkontrolovat odkazy“ (nefunkční jen vypíše, nic nemaže), „Aktualizovat obrázky“ (znovu stáhne malé obrázky a náhledy z větších snímků a s `KATALOG_TMDB_KEY` nahradí malý plakát titulu ostrým z TMDB) nebo „Aktualizovat metadata“ (doplní chybějící režii z TMDB). Akce jsou oddělené a nic se neděje automaticky. API: `POST /api/v1/rescan` (`links`, `images`, `metadata`), `GET /api/v1/rescan`.
+**Aktualizace vybraných titulů:** v seznamu **Tituly** zaškrtni tituly a v menu „…“ vyber akci (i ve formuláři jednoho titulu): „Zkontrolovat odkazy“ (nefunkční jen vypíše, nic nemaže), „Aktualizovat obrázky“ (znovu stáhne malé obrázky a náhledy z větších snímků a s `KATALOG_TMDB_KEY` nahradí malý plakát titulu ostrým z TMDB) „Aktualizovat metadata“ (doplní chybějící režii z TMDB a u seriálů názvy dílů, které mají jen „Díl N“, zbytek z názvu souboru nebo stejný název jako desítky jiných: nejdřív z ČSFD, je-li titul na ni odkázaný, pak z TMDB, a z TMDB jen když sedí délka dílu; skutečné názvy se nikdy nepřepisují) nebo „Najít na přehraj.to“ (titul z DAFilms vyhledá na přehraj.to a přepne jeho odkaz tam, aby šel přehrát přímo v katalogu; přepne se jen jistá shoda, nejisté a nenalezené zůstanou ve Frontě ke kontrole s kandidátem). Akce se zařadí jako úlohy do **Fronty** (sekce Úlohy): úspěšná po dokončení sama zmizí, zůstanou jen ty, které selhaly (s důvodem) nebo chtějí kontrolu, a jdou zopakovat nebo odebrat. Běží, jen když se nepřehrává video, a každý druh úlohy má vlastní počet souběžných úloh (Nastavení → Server a limity). Nic se neděje automaticky. API: `POST /api/v1/rescan` (`links`, `images`, `metadata`) úlohy zařadí, `GET /api/v1/rescan` je vypíše.
 
 Přehraj.to pustí jen asi 5 dotazů za minutu, import to dodržuje, takže dlouhé seznamy trvají hodiny. Průběh se ukládá (`<data>/import/state.json`), po restartu serveru se pokračuje a už stažené stránky se berou z cache.

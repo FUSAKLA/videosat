@@ -1,7 +1,10 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 DEV_DATA ?= ./dev-data
+# the downloader refuses a relative path, so this one is made absolute
+DEV_VIDEO ?= $(abspath $(DEV_DATA)/video)
 DEV_ENV  := KATALOG_DATA_DIR=$(DEV_DATA) KATALOG_ADDR=:8080 KATALOG_ADMIN_PIN=123456 \
+            KATALOG_VIDEO_DIR=$(DEV_VIDEO) \
             KATALOG_API_TOKEN=dev-token-dev-token-dev-token-dev-token
 
 # local settings that are not committed (e.g. KATALOG_TMDB_KEY=...), read by make run
@@ -28,6 +31,7 @@ build-local:
 	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o dist/katalog ./cmd/katalog
 
 run:
+	mkdir -p $(DEV_VIDEO)
 	$(DEV_ENV) go run ./cmd/katalog serve
 
 test-on-pi:
@@ -35,11 +39,11 @@ test-on-pi:
 	mkdir -p dist/tests
 	for pkg in $$(go list ./...); do \
 	  name=$$(echo $$pkg | tr '/' '_'); \
-	  CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go test -c -o dist/tests/$$name.test $$pkg 2>/dev/null || true; \
+	  CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -o dist/tests/$$name.test $$pkg 2>/dev/null || true; \
 	done
 	rsync -a dist/tests/ $(HOST):/tmp/katalog-tests/
 	ssh $(HOST) 'for t in /tmp/katalog-tests/*.test; do echo "== $$t"; (cd /tmp/katalog-tests && $$t) || exit 1; done'
 
-deploy: build
+deploy: build-arm64
 	@test -n "$(HOST)" || (echo "usage: make deploy HOST=pi@address" && exit 1)
-	deploy/deploy.sh $(HOST) dist/katalog-armv7
+	deploy/deploy.sh $(HOST) dist/katalog-arm64
