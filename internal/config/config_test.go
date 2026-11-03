@@ -19,17 +19,29 @@ func TestLoadDefaults(t *testing.T) {
 	assert.Equal(t, 480, c.MaxPreviewPx)
 }
 
-func TestLoadRequiresSecrets(t *testing.T) {
+func TestSecretsAreOptionalButAShortTokenIsRefused(t *testing.T) {
 	_, err := Load(env(nil), true)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "KATALOG_ADMIN_PIN")
-	assert.Contains(t, err.Error(), "KATALOG_API_TOKEN")
+	assert.NoError(t, err, "without them the first visit of the administration sets the PIN")
 
 	_, err = Load(env(map[string]string{"KATALOG_ADMIN_PIN": "1", "KATALOG_API_TOKEN": "short"}), true)
 	assert.ErrorContains(t, err, "at least 32 characters")
+}
 
-	_, err = Load(env(nil), false)
-	assert.NoError(t, err, "the backup and seed commands do not require secrets")
+func TestStoredSettingsOverrideTheEnvironment(t *testing.T) {
+	c, err := Load(env(map[string]string{"KATALOG_ADDR": ":9000"}), false)
+	require.NoError(t, err)
+	saved := map[string]string{"addr": "127.0.0.1:8081", "max_poster_px": "1500", "max_poster_bytes": "2.5", "session_days": "7", "import": "false"}
+	require.NoError(t, Overlay(c, func(k string) (string, bool, error) { v, ok := saved[k]; return v, ok, nil }))
+	assert.Equal(t, "127.0.0.1:8081", c.Addr)
+	assert.Equal(t, 1500, c.MaxPosterPx)
+	assert.EqualValues(t, 5<<19, c.MaxPosterBytes)
+	assert.Equal(t, 7*24*60*60, int(c.SessionTTL.Seconds()))
+	assert.False(t, c.ImportEnabled)
+
+	bad := map[string]string{"addr": "nonsense", "max_poster_px": "5"}
+	err = Overlay(c, func(k string) (string, bool, error) { v, ok := bad[k]; return v, ok, nil })
+	assert.Error(t, err, "a wrong saved value is reported")
+	assert.Equal(t, 1500, c.MaxPosterPx, "and skipped")
 }
 
 func TestLoadRejectsBadNumbers(t *testing.T) {

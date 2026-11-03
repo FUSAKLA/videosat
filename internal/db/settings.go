@@ -92,3 +92,37 @@ func (s *Store) SetBackground(ctx context.Context, file *string) error {
 		return err
 	})
 }
+
+// Setting returns a stored setting; ok is false when it was never set.
+func (s *Store) Setting(ctx context.Context, key string) (value string, ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return value, err == nil, err
+}
+
+// SetSetting stores a setting (replacing the previous value).
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
+// DeleteSetting forgets a setting so that its default applies again.
+func (s *Store) DeleteSetting(ctx context.Context, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, key)
+	return err
+}
+
+// Keys of the settings that are edited in the administration (see Settings in the pages).
+const (
+	SettingVideoDir      = "video_dir"
+	SettingVideoDownload = "video_download"
+	SettingStream        = "stream"
+	SettingTMDBKey       = "tmdb_key"
+	SettingAdminOpen     = "admin_open" // "1": the administration needs no login
+	SettingAPIOpen       = "api_open"   // "1": the API needs no token
+	SettingPINHash       = "admin_pin_hash"
+	SettingTokenHash     = "api_token_hash"
+)

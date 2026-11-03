@@ -42,4 +42,13 @@ type BulkError struct {
 	Errors    []RowError `json:"errors"`
 }
 
-func (e *BulkError) Error() string { return "hromadné vložení se nezdařilo" }
+func (e *BulkError) Error() string {
+	msg := "hromadné vložení se nezdařilo"
+	if len(e.Errors) > 0 {
+		r := e.Errors[0]
+		msg += fmt.Sprintf(" (řádek %d, %s: %s)", r.Index+1, r.Field, r.Message)
+	} else if len(e.Conflicts) > 0 {
+		msg += fmt.Sprintf(" (řádek %d: URL už v katalogu je)", e.Conflicts[0].Index+1)
+	}
+	return msg
+}
