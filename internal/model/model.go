@@ -54,6 +54,9 @@ type Title struct {
 	Collections   []string // names of the groups the title belongs to (each is one tile in the catalog)
 	Pinned        bool     // shown first in the catalog
 	LastEpisodeID *int64   // the episode of a series played last (set by playing, not by editing)
+	PlayCount     int      // how many times the title was played (set by playing, not by editing)
+	TmdbID        *int     // the title on TMDB and its score in percent: set by the importer's lookup, not by editing
+	TmdbPercent   *int
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 	Tags          []string

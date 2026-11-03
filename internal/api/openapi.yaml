@@ -248,6 +248,16 @@ paths:
                 properties:
                   items: { type: array, items: { type: string } }
         "400": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Remove one query from the search history (q) or all of it (all=1); open, but needs the header X-Katalog 1
+      security: []
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: all, in: query, schema: { type: string, enum: ["1"] } }
+        - { name: X-Katalog, in: header, required: true, schema: { type: string, enum: ["1"] } }
+      responses:
+        "204": { description: Smazáno }
+        "400": { $ref: "#/components/responses/Error" }
   /api/v1/filters:
     get:
       summary: Available filter values with counts (under all active filters except the filter of the given dimension)

@@ -28,13 +28,15 @@ type adminBase struct {
 	CSRF   string
 	Flash  string
 	Error  string
+	// Theme is the theme chosen in the settings; the administration follows the catalog
+	Theme string
 	// Background: the catalog has a background image, which the administration shows under a strong veil
 	Background bool
 }
 
 func (p *Pages) base(r *http.Request, sid, title, active string) adminBase {
 	b := adminBase{Title: title, Active: active, Nav: adminNav, CSRF: p.Auth.CSRFToken(sid), Flash: r.URL.Query().Get("ok"), Error: r.URL.Query().Get("err"),
-		Background: p.Catalog.Settings().Background != nil}
+		Background: p.Catalog.Settings().Background != nil, Theme: p.Catalog.Settings().Theme}
 	return b
 }
 
@@ -152,6 +154,7 @@ func (p *Pages) mountAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/seasons/{id}/delete", p.guard(p.seasonDeleteConfirm))
 	mux.HandleFunc("POST /admin/seasons/{id}/delete", p.guard(p.seasonDelete))
 	mux.HandleFunc("POST /admin/seasons/{id}/episodes", p.guard(p.episodesBulk))
+	mux.HandleFunc("POST /admin/seasons/{id}/episodes/save", p.guard(p.episodesSave))
 	mux.HandleFunc("POST /admin/episodes/{id}", p.guard(p.episodeUpdate))
 	mux.HandleFunc("GET /admin/episodes/{id}/delete", p.guard(p.episodeDeleteConfirm))
 	mux.HandleFunc("POST /admin/episodes/{id}/delete", p.guard(p.episodeDelete))
@@ -161,6 +164,7 @@ func (p *Pages) mountAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/rename", p.guard(p.renamePage))
 	mux.HandleFunc("POST /admin/rename", p.guard(p.renameDo))
 	mux.HandleFunc("POST /admin/bulk", p.guard(p.bulkPage))
+	mux.HandleFunc("POST /admin/titles/delete", p.guard(p.titlesDelete))
 	mux.HandleFunc("POST /admin/tags/add", p.guard(p.tagAdd))
 	mux.HandleFunc("POST /admin/tags/remove", p.guard(p.tagRemove))
 

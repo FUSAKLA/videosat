@@ -1,4 +1,4 @@
-{{define "head"}}<header class="head"><div class="bar"><div class="group"><a class="btn back" href="{{.Back}}">Zpět</a>{{template "search" .}}</div><div class="group"><a class="btn icon" href="/admin/" title="Administrace" aria-label="Administrace">⚙</a></div></div></header>{{end}}
+{{define "head"}}<header class="head"><div class="bar"><div class="group fill"><a class="btn back" href="{{.Back}}">Zpět</a>{{template "search" .}}</div><div class="group">{{template "pinform" .}}<a class="btn icon" href="/admin/" title="Administrace" aria-label="Administrace">⚙</a></div></div></header>{{end}}
 {{define "main"}}<main class="detail">
 {{if and .ImagePlays .PlayURL}}<a class="hero{{if not .Poster}} no-img {{.Color}}{{end}}" href="{{.PlayURL}}" rel="noopener noreferrer" aria-label="Přehrát">{{if .Poster}}<img src="{{.Poster}}" alt="{{.Name}}">{{else}}{{.Name}}{{end}}</a>
 {{else}}<div class="hero{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="{{.Name}}">{{else}}{{.Name}}{{end}}</div>{{end}}
@@ -6,7 +6,7 @@
 <h1>{{.Name}}</h1>
 {{if .Line}}<div class="line">{{.Line}}{{if .Src.Key}} <span class="line-src">{{template "srcfull" .Src}}</span>{{end}}</div>{{end}}
 {{if .Subtitles}}<div class="line">{{.Subtitles}}</div>{{end}}
-{{template "csfd" .}}
+{{template "csfd" .}}{{template "tmdb" .}}
 {{if .Description}}<p class="desc">{{.Description}}</p>{{end}}
 {{if .TagsLine}}<div class="line">{{.TagsLine}}</div>{{end}}
 {{if .PlayURL}}<a class="btn primary" href="{{.PlayURL}}" rel="noopener noreferrer" aria-label="Přehrát">▶ Přehrát</a>{{end}}

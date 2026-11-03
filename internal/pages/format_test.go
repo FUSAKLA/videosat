@@ -62,7 +62,7 @@ func TestLangNames(t *testing.T) {
 
 func TestColorClassIsStable(t *testing.T) {
 	assert.Equal(t, colorClass("Auta"), colorClass("Auta"))
-	assert.Regexp(t, `^hue([0-9]|[12][0-9]|3[0-5])$`, colorClass("Zvířátka"))
+	assert.Regexp(t, `^hue([0-9]|1[01])$`, colorClass("Zvířátka"))
 }
 
 func TestJoinPartsSkipsEmpty(t *testing.T) {

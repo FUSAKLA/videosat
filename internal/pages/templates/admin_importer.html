@@ -11,16 +11,16 @@
   <details class="menu"><summary class="btn small" aria-label="Akce s vybranými">Akce ▾</summary><div class="menu-body">
   <button class="btn small" type="button" id="do-retry" disabled title="Zařadí vybrané znovu; nenalezené a chybné hledá na přehraj.to bez cache, ostatní doplní, co v katalogu chybí">Zkusit znovu</button>
   <button class="btn small" type="button" id="do-pause" disabled title="Vezme vybrané, které čekají ve frontě, z fronty; do dalšího „Zkusit znovu“ se nezpracují">Pozastavit</button>
-  <button class="btn small danger" type="button" id="do-delete" disabled title="Odebere vybrané ze seznamu; co už je v katalogu, zůstane">Smazat</button>
+  <button class="btn small danger" type="button" id="do-delete" disabled title="Odebere vybrané ze seznamu; co už je v katalogu, zůstane">Odebrat ze seznamu</button>
   </div></details>
 </div>
-<div class="hint" id="msg"></div>
+<div class="hint" id="msg" role="status" aria-live="polite"></div>
 <div class="tablewrap"><table class="importer">
   <thead><tr>
     <th class="c"><input type="checkbox" id="all" aria-label="Vybrat vše zobrazené"></th>
     <th>Titul</th><th>Stav</th><th>Zdroj</th>
-    <th class="c">Kat.</th><th class="c">Plakát</th><th class="c">Preview</th><th class="c">Délka</th>
-    <th class="c" title="Díly s plakátem / s preview / všech">Díly</th><th>Chybí / poznámka</th><th></th>
+    <th class="c" title="Je titul v katalogu">V katalogu</th><th class="c">Obrázek</th><th class="c">GIF</th><th class="c">Délka</th>
+    <th class="c" title="Díly s obrázkem / s GIF / všech">Díly</th><th>Chybí / poznámka</th><th></th>
   </tr></thead>
   <tbody id="rows"></tbody>
 </table></div>

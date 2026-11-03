@@ -242,6 +242,37 @@ func (c *Client) Search(q string) ([]Result, error) {
 	return parseResults(string(b)), nil
 }
 
+// SearchPages returns the recordings of the first pages of a query (the site shows only a few results per page; it ends at the
+// first empty page or when a page repeats the previous one).
+func (c *Client) SearchPages(q string, pages int) ([]Result, error) {
+	rs, err := c.Search(q)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, r := range rs {
+		seen[r.URL] = true
+	}
+	for p := 2; p <= pages && len(rs) > 0; p++ {
+		b, err := c.Get(baseURL + "/hledej/" + url.PathEscape(q) + "?videoListing-visualPaginator-page=" + strconv.Itoa(p))
+		if err != nil {
+			break // fewer candidates only
+		}
+		fresh := 0
+		for _, r := range parseResults(string(b)) {
+			if !seen[r.URL] {
+				seen[r.URL] = true
+				rs = append(rs, r)
+				fresh++
+			}
+		}
+		if fresh == 0 {
+			break
+		}
+	}
+	return rs, nil
+}
+
 // Budget describes the state of the request budget (for the progress UI).
 type Budget struct {
 	Used   int           `json:"used"`    // requests in the current window

@@ -20,7 +20,7 @@ func (p *Pages) loginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/titles", http.StatusSeeOther)
 		return
 	}
-	p.render(w, http.StatusOK, "admin_login.html", loginPageData{adminBase: adminBase{Title: "Přihlášení"}})
+	p.render(w, http.StatusOK, "admin_login.html", loginPageData{adminBase: adminBase{Title: "Přihlášení", Theme: p.Catalog.Settings().Theme}})
 }
 
 func (p *Pages) loginSubmit(w http.ResponseWriter, r *http.Request) {
@@ -35,9 +35,9 @@ func (p *Pages) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, auth.Cookie(id))
 		http.Redirect(w, r, "/admin/titles", http.StatusSeeOther)
 	case errors.Is(err, auth.ErrRateLimited):
-		p.render(w, http.StatusTooManyRequests, "admin_login.html", loginPageData{adminBase: adminBase{Title: "Přihlášení"}, Message: "Příliš mnoho pokusů, zkus to později"})
+		p.render(w, http.StatusTooManyRequests, "admin_login.html", loginPageData{adminBase: adminBase{Title: "Přihlášení", Theme: p.Catalog.Settings().Theme}, Message: "Příliš mnoho pokusů, zkus to později"})
 	case errors.Is(err, auth.ErrBadPIN):
-		p.render(w, http.StatusUnauthorized, "admin_login.html", loginPageData{adminBase: adminBase{Title: "Přihlášení"}, Message: "Nesprávný PIN"})
+		p.render(w, http.StatusUnauthorized, "admin_login.html", loginPageData{adminBase: adminBase{Title: "Přihlášení", Theme: p.Catalog.Settings().Theme}, Message: "Nesprávný PIN"})
 	default:
 		p.Log.Error("login", "error", err)
 		http.Error(w, "Interní chyba serveru.", http.StatusInternalServerError)

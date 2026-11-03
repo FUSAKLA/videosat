@@ -285,7 +285,7 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, type, name, original_name, description, year, age_min, audio_lang,
 		is_dubbed, subtitle_langs, url, source, runtime_min, csfd_percent, csfd_url, poster_file, preview_file,
-		director, pinned, last_episode_id, created_at, updated_at FROM titles`+where+` ORDER BY id`, args...)
+		director, pinned, last_episode_id, play_count, tmdb_id, tmdb_percent, created_at, updated_at FROM titles`+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -295,16 +295,17 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 	for rows.Next() {
 		var t model.Title
 		var orig, desc, lang, subs, u, csfdURL, poster, preview, director sql.NullString
-		var year, age, runtime, csfd, lastEp sql.NullInt64
+		var year, age, runtime, csfd, lastEp, tmdbID, tmdbPct sql.NullInt64
 		var created, updated string
 		if err := rows.Scan(&t.ID, &t.Type, &t.Name, &orig, &desc, &year, &age, &lang, &t.IsDubbed, &subs, &u,
-			&t.Source, &runtime, &csfd, &csfdURL, &poster, &preview, &director, &t.Pinned, &lastEp, &created, &updated); err != nil {
+			&t.Source, &runtime, &csfd, &csfdURL, &poster, &preview, &director, &t.Pinned, &lastEp, &t.PlayCount, &tmdbID, &tmdbPct, &created, &updated); err != nil {
 			return nil, err
 		}
 		t.OriginalName, t.Description, t.AudioLang, t.URL = fromStr(orig), fromStr(desc), fromStr(lang), fromStr(u)
 		t.CsfdURL, t.PosterFile, t.PreviewFile = fromStr(csfdURL), fromStr(poster), fromStr(preview)
 		t.Director = fromStr(director)
 		t.Year, t.AgeMin, t.RuntimeMin, t.CsfdPercent = fromInt(year), fromInt(age), fromInt(runtime), fromInt(csfd)
+		t.TmdbID, t.TmdbPercent = fromInt(tmdbID), fromInt(tmdbPct)
 		t.SubtitleLangs = splitLangs(subs)
 		if lastEp.Valid {
 			t.LastEpisodeID = &lastEp.Int64
@@ -423,9 +424,9 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 	return titles, erows.Err()
 }
 
-// MarkPlayed remembers the episode as the one its series was played at last. An unknown episode is ErrNotFound.
+// MarkPlayed remembers the episode as the one its series was played at last and counts the play. An unknown episode is ErrNotFound.
 func (s *Store) MarkPlayed(ctx context.Context, episodeID int64) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE titles SET last_episode_id = ? WHERE id =
+	res, err := s.db.ExecContext(ctx, `UPDATE titles SET last_episode_id = ?, play_count = play_count + 1 WHERE id =
 		(SELECT s.title_id FROM episodes e JOIN seasons s ON s.id = e.season_id WHERE e.id = ?)`, episodeID, episodeID)
 	if err != nil {
 		return err
@@ -436,7 +437,35 @@ func (s *Store) MarkPlayed(ctx context.Context, episodeID int64) error {
 	return nil
 }
 
+// MarkTitlePlayed counts a play of a film or a video. An unknown title (or a series, which counts by episode) is ErrNotFound.
+func (s *Store) MarkTitlePlayed(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE titles SET play_count = play_count + 1 WHERE id = ? AND type <> 'series'`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // SetPinned pins or unpins a title (the rest of the title stays as it is).
+// SetTMDB remembers the title's page on TMDB and its score (percent 0 = no score yet). Not part of editing: the importer sets it.
+func (s *Store) SetTMDB(ctx context.Context, id int64, tmdbID, percent int) error {
+	var pct any
+	if percent > 0 {
+		pct = percent
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE titles SET tmdb_id = ?, tmdb_percent = ? WHERE id = ?`, tmdbID, pct, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) SetPinned(ctx context.Context, id int64, pinned bool) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE titles SET pinned = ? WHERE id = ?`, pinned, id)
 	if err != nil {

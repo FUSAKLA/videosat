@@ -317,3 +317,98 @@ func (p *Pages) episodesBulk(w http.ResponseWriter, r *http.Request, sid string)
 	}
 	p.render(w, http.StatusOK, "admin_bulk.html", d)
 }
+
+// episodesSave saves all the episodes of a season from one form (fields name_<id>, runtime_<id>, url_<id>, poster_<id>,
+// preview_<id> for every id in "ep"). action is "save", or "up:<id>" / "down:<id>", which saves and then moves that episode.
+// The episodes are written one by one; on the first error the earlier ones stay saved and the message says which one failed.
+func (p *Pages) episodesSave(w http.ResponseWriter, r *http.Request, sid string) {
+	seasonID, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	_, titleID, err := p.Store.GetSeason(r.Context(), seasonID)
+	if err != nil {
+		p.writeResult(w, r, sid, err, "/admin/titles", "")
+		return
+	}
+	back := titleURL(titleID, seasonID)
+	move, moveID := 0, int64(0)
+	if verb, idStr, ok := strings.Cut(r.PostFormValue("action"), ":"); ok {
+		moveID, _ = strconv.ParseInt(idStr, 10, 64)
+		switch verb {
+		case "up":
+			move = -1
+		case "down":
+			move = 1
+		}
+	}
+	for _, idStr := range r.PostForm["ep"] {
+		id, _ := strconv.ParseInt(idStr, 10, 64)
+		_, owner, err := p.Store.EpisodeOwner(r.Context(), id)
+		if err != nil || owner != seasonID {
+			p.writeResult(w, r, sid, db.ErrNotFound, back, "")
+			return
+		}
+		cur, err := p.Store.GetEpisode(r.Context(), id)
+		if err != nil {
+			p.writeResult(w, r, sid, err, back, "")
+			return
+		}
+		in := cur.Input()
+		fields := map[string]string{}
+		in.Name = opt(r.PostFormValue("name_" + idStr))
+		in.URL = r.PostFormValue("url_" + idStr)
+		in.RuntimeMin = parseInt(r.PostFormValue("runtime_"+idStr), "runtime_min", fields)
+		in.PosterFile = opt(r.PostFormValue("poster_" + idStr))
+		in.PreviewFile = opt(r.PostFormValue("preview_" + idStr))
+		if len(fields) > 0 {
+			redirectErr(w, r, back, strconv.Itoa(cur.Number)+". epizoda: délka musí být celé číslo")
+			return
+		}
+		in.Number = &cur.Number
+		if err := p.Store.UpdateEpisode(r.Context(), id, in); err != nil {
+			fe, _, gen := fieldErrors(err)
+			if len(fe) == 0 && gen == "" {
+				p.serverError(w, r, sid, err)
+				return
+			}
+			msg := gen
+			for k, v := range fe {
+				msg = k + ": " + v
+			}
+			redirectErr(w, r, back, strconv.Itoa(cur.Number)+". epizoda: "+msg+" (dřívější epizody jsou uložené)")
+			return
+		}
+	}
+	if move != 0 {
+		// the move comes last, so that the renumbering does not meet a half-saved season
+		if _, owner, err := p.Store.EpisodeOwner(r.Context(), moveID); err != nil || owner != seasonID {
+			p.writeResult(w, r, sid, db.ErrNotFound, back, "")
+			return
+		}
+		// swap with the neighbour in the displayed order (the numbers may have gaps after a deletion)
+		ids := r.PostForm["ep"]
+		at := -1
+		for i, v := range ids {
+			if v == strconv.FormatInt(moveID, 10) {
+				at = i
+			}
+		}
+		if at < 0 || at+move < 0 || at+move >= len(ids) {
+			redirectOK(w, r, back, "Uloženo")
+			return
+		}
+		neighbour, _ := strconv.ParseInt(ids[at+move], 10, 64)
+		other, err := p.Store.GetEpisode(r.Context(), neighbour)
+		var cur *model.Episode
+		if err == nil {
+			cur, err = p.Store.GetEpisode(r.Context(), moveID)
+		}
+		if err == nil {
+			in := cur.Input()
+			n := other.Number
+			in.Number = &n
+			err = p.Store.UpdateEpisode(r.Context(), moveID, in)
+		}
+		p.writeResult(w, r, sid, err, back, "Uloženo")
+		return
+	}
+	p.writeResult(w, r, sid, nil, back, "Uloženo")
+}

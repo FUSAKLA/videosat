@@ -1,0 +1,44 @@
+/* Design tokens shared by the catalog and the administration (colors per theme, spacing, radii). Loaded before catalog.css / admin.css. */
+:root {
+  --u: 0.5rem;               /* 8 px: the spacing unit; use multiples and halves of it */
+  --radius-s: 0.5rem;
+  --radius: 0.75rem;
+  --radius-pill: 999px;
+
+  /* dark theme (default): neutral and subdued so that the projector does not glare */
+  --bg: #131316;
+  --surface: #1b1b1f;
+  --surface-2: #26262c;
+  --border: #33333a;
+  --text: #F1F1F3;
+  --text-dim: #9D9DA6;
+  --pill-on: #F3EEE6;
+  --pill-on-text: #141414;
+  --focus: #FFFFFF;
+  /* states; each is readable as text on --surface and as a background under --pill-on-text */
+  --danger: #FF9A92;
+  --ok: #9AD9B0;
+  --warn: #E0B04A;
+  --info: #6FA8DC;
+  --neutral: #9D9DA6;
+  --paused: #8F8FD6;
+  --veil: rgba(19, 19, 22, 0.86);
+}
+:root[data-theme="light"] {
+  --bg: #ECECEF;
+  --surface: #F7F7F9;
+  --surface-2: #E0E0E6;
+  --border: #CBCBD3;
+  --text: #17171A;
+  --text-dim: #5B5B66;
+  --pill-on: #1B1B1F;
+  --pill-on-text: #FFFFFF;
+  --focus: #000000;
+  --danger: #B3261E;
+  --ok: #1E7F4F;
+  --warn: #8A5A00;
+  --info: #1F5F99;
+  --neutral: #5B5B66;
+  --paused: #5B4FB0;
+  --veil: rgba(236, 236, 239, 0.86);
+}

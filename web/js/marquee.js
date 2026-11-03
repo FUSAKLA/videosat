@@ -3,6 +3,7 @@
   var DELAY_MS = 400;   // delay before it starts, so that passing over a tile does nothing
   var SPEED = 45;       // px per second
   var PAUSE_MS = 800;   // pause at the start and at the end
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) { return; }
   var active = null, timer = null, frame = 0;
 
   function stop() {

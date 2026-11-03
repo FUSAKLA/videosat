@@ -1,11 +1,11 @@
 {{define "head"}}<header class="head">
-<div class="bar"><div class="group"><a class="btn back" href="{{.Back}}">Zpět</a>{{template "search" .}}</div><div class="group"><form class="pin-form" method="post" action="/pin"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="pinned" value="{{if .Pinned}}0{{else}}1{{end}}"><input type="hidden" name="back" value="{{.Here}}"><button class="btn{{if .Pinned}} is-on{{end}}" type="submit">{{template "pin"}}{{if .Pinned}}Připnuto{{else}}Připnout{{end}}</button></form><a class="btn icon" href="/admin/" title="Administrace" aria-label="Administrace">⚙</a></div></div>
-<div class="intro"><div class="intro-main"><h1>{{.Name}}</h1><div class="line">{{.Line}}{{if .Src.Key}} <span class="line-src">{{template "srcfull" .Src}}</span>{{end}}</div>{{template "csfd" .}}</div>{{if .Description}}<p class="desc">{{.Description}}</p>{{end}}</div>
+<div class="bar"><div class="group fill"><a class="btn back" href="{{.Back}}">Zpět</a>{{template "search" .}}</div><div class="group">{{template "pinform" .}}<a class="btn icon" href="/admin/" title="Administrace" aria-label="Administrace">⚙</a></div></div>
+<div class="intro"><div class="intro-main"><h1>{{.Name}}</h1><div class="line">{{.Line}}{{if .Src.Key}} <span class="line-src">{{template "srcfull" .Src}}</span>{{end}}</div>{{template "csfd" .}}{{template "tmdb" .}}</div>{{if .Description}}<p class="desc">{{.Description}}</p>{{end}}</div>
 {{if not .NoSeasons}}<div class="bar chips-bar"><div class="group">{{range .Seasons}}{{template "btn" .}}{{end}}{{if .MoreSeasons}}{{template "btn" .NextSeasons}}{{end}}{{range .Durs}}{{template "btn" .}}{{end}}</div>
 <div class="group"><div class="seg">{{range .Views}}{{template "btn" .}}{{end}}</div></div></div>{{end}}
 </header>{{end}}
 {{define "main"}}{{if .NoSeasons}}<main class="state"><p>Tento seriál zatím nemá řady.</p></main>
-{{else if .NoEpisodes}}<main class="state"><p>Žádné epizody</p></main>
+{{else if .NoEpisodes}}<main class="state"><p>Žádné epizody.</p></main>
 {{else if .List}}<main class="list {{.GridClass}}">
 {{range .Episodes}}<div class="li{{if .Last}} last{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
 <a class="card-link" href="{{.URL}}" rel="noopener noreferrer" aria-label="Přehrát {{.Name}}"></a>
@@ -16,8 +16,8 @@
 {{else}}<main class="grid {{.GridClass}}">
 {{range .Episodes}}<div class="cell{{if .Last}} last{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
 <a class="card-link" href="{{.URL}}" rel="noopener noreferrer" aria-label="Přehrát {{.Name}}"></a>
-<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}{{if .Last}}<div class="tags"><span class="last-tag">Naposledy</span></div>{{end}}</div>
-<div class="cap"><div class="name">{{.Name}}</div><div class="metarow"><div class="meta">{{.Meta}}</div>{{template "src" .Src}}</div></div>
+<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}{{if or .Length .Last}}<div class="tags">{{if .Length}}<span class="len">{{.Length}}</span>{{end}}{{if .Last}}<span class="last-tag">Naposledy</span>{{end}}</div>{{end}}</div>
+<div class="cap"><div class="name">{{.Name}}</div><div class="metarow"><div class="meta">{{.GridMeta}}</div>{{template "src" .Src}}</div></div>
 <span class="tile-play is-indicator">{{template "play"}}</span>
 </div>
 {{end}}</main>

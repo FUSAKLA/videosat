@@ -2,6 +2,7 @@ package pages
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -59,8 +60,8 @@ func parseView(v string) string {
 // viewButtons are the Tiles / List switches; href(view) builds a link with the same state.
 func viewButtons(current string, href func(view string) string) []Btn {
 	return []Btn{
-		{Label: "▦ Dlaždice", Href: href(""), On: current == ""},
-		{Label: "☰ Seznam", Href: href(viewList), On: current == viewList},
+		{Label: "Dlaždice", Icon: "grid", Href: href(""), On: current == ""},
+		{Label: "Seznam", Icon: "list", Href: href(viewList), On: current == viewList},
 	}
 }
 
@@ -109,7 +110,7 @@ func (s state) values(withPage bool) url.Values {
 }
 
 func (s state) query() catalog.Query {
-	return catalog.Query{Type: s.Type, Dur: s.Dur, Lang: s.Lang, Tags: s.Tags, Q: s.Q, Collection: s.Collection, Sort: "name", PinnedFirst: true}
+	return catalog.Query{Type: s.Type, Dur: s.Dur, Lang: s.Lang, Tags: s.Tags, Q: s.Q, Collection: s.Collection, Sort: "-played", PinnedFirst: true}
 }
 
 func (s state) filtered() bool {
@@ -138,6 +139,8 @@ type tileView struct {
 	Name, Detail, Play, PlayLabel string
 	Poster, Preview               string
 	Meta, Color                   string
+	Length                        string // the runtime, shown over the image (top left); GridMeta is Meta without it
+	GridMeta                      string
 	Badge                         *Badge
 	Pinned                        bool
 }
@@ -283,27 +286,42 @@ func titleSource(it *catalog.Item) string {
 // playHref is the link that remembers the episode as played and then goes to the original site.
 func playHref(episodeID int64) string { return "/play?e=" + strconv.FormatInt(episodeID, 10) }
 
+// playTitleHref plays a film or a video through the server, which counts the play.
+func playTitleHref(titleID int64) string { return "/play?t=" + strconv.FormatInt(titleID, 10) }
+
 // playPage records the episode as the last played of its series and redirects to the original site.
+// playPage counts a play and redirects to the original site: an episode (?e=) or a film / video (?t=).
 func (p *Pages) playPage(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(r.URL.Query().Get("e"), 10, 64)
-	_, ep := p.Catalog.Snapshot().Episode(id)
-	if ep == nil {
+	var target string
+	var mark func() error
+	if tid, _ := strconv.ParseInt(r.URL.Query().Get("t"), 10, 64); tid != 0 {
+		if it := p.Catalog.Snapshot().Get(tid); it != nil && it.Type != model.TypeSeries && it.PlayURL != nil {
+			target, mark = *it.PlayURL, func() error { return p.Store.MarkTitlePlayed(r.Context(), tid) }
+		}
+	} else {
+		id, _ := strconv.ParseInt(r.URL.Query().Get("e"), 10, 64)
+		if _, ep := p.Catalog.Snapshot().Episode(id); ep != nil {
+			target, mark = ep.URL, func() error { return p.Store.MarkPlayed(r.Context(), id) }
+		}
+	}
+	if target == "" {
 		p.render(w, http.StatusNotFound, "title_missing.html", titlePageData{common: p.common("Katalog"), Back: "/"})
 		return
 	}
-	if err := p.Store.MarkPlayed(r.Context(), id); err != nil {
-		p.Log.Warn("mark played", "episode", id, "error", err) // playing matters more than the mark
+	if err := mark(); err != nil {
+		p.Log.Warn("mark played", "url", r.URL.RawQuery, "error", err) // playing matters more than the mark
 	} else if err := p.Reload(r.Context()); err != nil {
 		p.Log.Warn("reload after play", "error", err)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, ep.URL, http.StatusFound)
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 func episodeTile(h catalog.EpisodeHit) tileView {
 	v := tileView{
 		External: true, Strip: "Díl", Src: sourceOf(model.SourceOf(h.Episode.URL)), Name: h.Name, Detail: playHref(h.Episode.ID), Color: colorClass(h.Name),
-		Meta: joinParts("Díl · "+h.Item.Name, runtimeLabel(h.Episode.RuntimeMin)),
+		Meta:   joinParts("Díl · "+h.Item.Name, runtimeLabel(h.Episode.RuntimeMin)),
+		Length: runtimeLabel(h.Episode.RuntimeMin), GridMeta: "Díl · " + h.Item.Name,
 	}
 	switch {
 	case h.Episode.PosterFile != nil:
@@ -368,7 +386,11 @@ func (p *Pages) tile(it *catalog.Item, dur, view, from string) tileView {
 	v := tileView{
 		Name: it.Name, Color: colorClass(it.Name), Badge: csfdBadge(it.CsfdPercent), Pinned: it.Pinned,
 		Detail: "/title.html?" + titleValues(it.ID, "", dur, 0, from, view).Encode(),
-		Meta:   tileMeta(it),
+		Meta:   tileMeta(it, true),
+	}
+	v.GridMeta = v.Meta
+	if it.Type != model.TypeSeries {
+		v.Length, v.GridMeta = runtimeLabel(it.RuntimeMin), tileMeta(it, false)
 	}
 	v.Src = sourceOf(titleSource(it))
 	if it.Type == model.TypeSeries {
@@ -391,13 +413,16 @@ func (p *Pages) tile(it *catalog.Item, dur, view, from string) tileView {
 		}
 		v.PlayLabel = "Přehrát náhodný díl: " + it.Name
 	case it.PlayURL != nil:
-		v.Play, v.PlayLabel = *it.PlayURL, "Přehrát: "+it.Name
+		v.Play, v.PlayLabel = playTitleHref(it.ID), "Přehrát: "+it.Name
 	}
 	return v
 }
 
-func tileMeta(it *catalog.Item) string {
-	size := runtimeLabel(it.RuntimeMin)
+func tileMeta(it *catalog.Item, withLength bool) string {
+	size := ""
+	if withLength {
+		size = runtimeLabel(it.RuntimeMin)
+	}
 	if it.Type == model.TypeSeries {
 		size = seasonsLabel(it.SeasonCount)
 	}
@@ -556,6 +581,7 @@ func (p *Pages) pickPage(w http.ResponseWriter, r *http.Request) {
 
 type episodeView struct {
 	Name, Meta, URL, Poster, Preview, Color string
+	Length, GridMeta                        string // see tileView
 	No                                      int
 	Src                                     Src
 	Last                                    bool // the episode played last
@@ -575,6 +601,8 @@ type titlePageData struct {
 	Src         Src
 	Badge       *Badge
 	CsfdURL     string
+	TmdbURL     string // the title's page on TMDB (empty until the importer has found it)
+	TmdbBadge   *Badge
 	Description string
 	TagsLine    string
 	ID          int64
@@ -636,6 +664,9 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 		d.Poster = "/media/" + *it.PosterFile
 	}
 	d.Badge = csfdBadge(it.CsfdPercent)
+	if it.TmdbID != nil {
+		d.TmdbURL, d.TmdbBadge = tmdbLink(it)
+	}
 	d.Src = sourceOf(titleSource(it))
 	if it.CsfdURL != nil {
 		d.CsfdURL = *it.CsfdURL
@@ -668,7 +699,7 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 			d.TagsLine = "Štítky: " + joinParts(it.Tags...)
 		}
 		if it.URL != nil {
-			d.PlayURL = *it.URL
+			d.PlayURL = playTitleHref(it.ID)
 		}
 		d.ImagePlays = DetailImagePlays
 		p.render(w, http.StatusOK, "title_film.html", d)
@@ -736,7 +767,8 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			ev := episodeView{No: e.Number, Name: name, URL: playHref(e.ID), Last: it.LastEpisodeID != nil && *it.LastEpisodeID == e.ID, Color: colorClass(name), Src: sourceOf(model.SourceOf(e.URL)),
-				Meta: joinParts(strconv.Itoa(se.Number)+". řada", "díl "+strconv.Itoa(e.Number), runtimeLabel(e.RuntimeMin))}
+				Meta:   joinParts(strconv.Itoa(se.Number)+". řada", "díl "+strconv.Itoa(e.Number), runtimeLabel(e.RuntimeMin)),
+				Length: runtimeLabel(e.RuntimeMin), GridMeta: joinParts(strconv.Itoa(se.Number)+". řada", "díl "+strconv.Itoa(e.Number))}
 			switch { // the episode's own image, otherwise the series image
 			case e.PosterFile != nil:
 				ev.Poster = "/media/" + *e.PosterFile
@@ -841,4 +873,19 @@ func directorLabel(it *catalog.Item) string {
 		return ""
 	}
 	return "Režie: " + strings.TrimSpace(*it.Director)
+}
+
+// tmdbLink returns the address of the title on TMDB and the badge with its score (nil without a score).
+func tmdbLink(it *catalog.Item) (string, *Badge) {
+	kind := "movie"
+	if it.Type == model.TypeSeries {
+		kind = "tv"
+	}
+	url := "https://www.themoviedb.org/" + kind + "/" + strconv.Itoa(*it.TmdbID)
+	if it.TmdbPercent == nil {
+		return url, nil
+	}
+	b := csfdBadge(it.TmdbPercent)
+	b.Text = fmt.Sprintf("TMDB %d %%", *it.TmdbPercent)
+	return url, b
 }

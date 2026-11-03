@@ -354,7 +354,7 @@ func (p *Pipeline) importJob(j job) {
 		_ = os.MkdirAll(filepath.Join(p.cfg.Dir, "reports"), 0o755)
 		_ = os.WriteFile(filepath.Join(p.cfg.Dir, "reports", slug+".md"), []byte(j.report), 0o644)
 	}
-	p.lookupDirector(w, &j.title)
+	tm := p.lookupDirector(w, &j.title)
 	notes := p.fetchImages(j)
 	if j.title.Meta != nil {
 		notes = append(notes, j.title.Meta.Review...)
@@ -384,6 +384,7 @@ func (p *Pipeline) importJob(j job) {
 		if err != nil {
 			status = statusError
 		}
+		p.rememberTMDB(have.ID, tm)
 		p.finishImport(j, status, have.ID, episodes, notes, msg)
 	default:
 		id, err := p.sink.Create(p.ctx, j.title, img)
@@ -392,6 +393,7 @@ func (p *Pipeline) importJob(j job) {
 		}
 		switch {
 		case err == nil:
+			p.rememberTMDB(id, tm)
 			p.finishImport(j, statusDone, id, episodes, notes, "imported")
 		case errors.Is(err, ErrDuplicate): // the same address exists under another name
 			p.finishImport(j, statusDuplicate, 0, episodes, notes, "already in the catalog (same link)")

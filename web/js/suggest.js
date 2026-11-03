@@ -55,7 +55,15 @@
     return a;
   }
 
+  function forget(query) {
+    var url = '/api/v1/search-history?' + (query === null ? 'all=1' : 'q=' + encodeURIComponent(query));
+    return fetch(url, { method: 'DELETE', headers: { 'X-Katalog': '1' } });
+  }
+
+  // one recent search: the link to search again and a button that removes it from the history
   function historyRow(q) {
+    var wrap = document.createElement('div');
+    wrap.className = 'sg-row';
     var a = document.createElement('a');
     a.className = 'sg';
     a.href = '/?q=' + encodeURIComponent(q);
@@ -74,7 +82,36 @@
     text.appendChild(sub);
     a.appendChild(thumb);
     a.appendChild(text);
-    return a;
+    var del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'sg-del';
+    del.textContent = '\u2715'; // ✕
+    del.title = 'Smazat z historie';
+    del.setAttribute('aria-label', 'Smazat z historie: ' + q);
+    del.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      forget(q).then(function () {
+        if (wrap.parentNode) { wrap.parentNode.removeChild(wrap); }
+        if (!box.querySelector('.sg-row')) { box.textContent = ''; box.hidden = true; }
+      });
+    });
+    wrap.appendChild(a);
+    wrap.appendChild(del);
+    return wrap;
+  }
+
+  function clearAllRow() {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'sg-clear';
+    b.textContent = 'Smazat celou historii';
+    b.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      forget(null).then(function () { box.textContent = ''; box.hidden = true; });
+    });
+    return b;
   }
 
   // empty field: offer recent searches
@@ -87,6 +124,7 @@
         box.textContent = '';
         var items = data.items || [];
         for (var i = 0; i < items.length; i++) { box.appendChild(historyRow(items[i])); }
+        if (items.length) { box.appendChild(clearAllRow()); }
         box.hidden = !items.length;
       })
       .catch(function () { box.hidden = true; });
@@ -97,6 +135,30 @@
     if (!items.length) { box.hidden = true; return; }
     for (var i = 0; i < items.length; i++) { box.appendChild(row(items[i], q)); }
     box.hidden = false;
+  }
+
+  // X on the right of the field: clears what is typed and closes the suggestions (the server renders a link instead
+  // while a search is applied: it leaves the search)
+  var clear = input.parentNode.querySelector('.search-clear');
+  if (!clear) {
+    clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'search-clear';
+    clear.textContent = '\u2715'; // ✕
+    clear.title = 'Smazat hledání';
+    clear.setAttribute('aria-label', 'Smazat hledání');
+    clear.hidden = !input.value;
+    input.parentNode.appendChild(clear);
+    clear.addEventListener('click', function () {
+      clearTimeout(timer);
+      seq++;
+      input.value = '';
+      clear.hidden = true;
+      box.textContent = '';
+      box.hidden = true;
+      input.focus();
+    });
+    input.addEventListener('input', function () { clear.hidden = !input.value; });
   }
 
   input.addEventListener('input', function () {

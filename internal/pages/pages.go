@@ -148,6 +148,7 @@ type Btn struct {
 	Title    string // label for screen readers and hints (for icon buttons)
 	Href     string
 	Class    string
+	Icon     string // name of an inline icon shown before the label (grid, list)
 	On       bool
 	Disabled bool
 	Hidden   bool

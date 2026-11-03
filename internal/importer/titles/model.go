@@ -26,20 +26,21 @@ type Meta struct {
 }
 
 type Title struct {
-	Type        string   `json:"type"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Year        *int     `json:"year,omitempty"`
-	AgeMin      *int     `json:"age_min,omitempty"`
-	AudioLang   string   `json:"audio_lang,omitempty"`
-	IsDubbed    bool     `json:"is_dubbed,omitempty"`
-	URL         string   `json:"url,omitempty"`
-	RuntimeMin  *int     `json:"runtime_min,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	Collection  string   `json:"collection,omitempty"`
-	Director    string   `json:"director,omitempty"`
-	PosterFile  string   `json:"poster_file,omitempty"`
-	PreviewFile string   `json:"preview_file,omitempty"`
-	Seasons     []Season `json:"seasons,omitempty"`
-	Meta        *Meta    `json:"_meta,omitempty"`
+	Type         string   `json:"type"`
+	Name         string   `json:"name"`
+	OriginalName string   `json:"original_name,omitempty"`
+	Description  string   `json:"description,omitempty"`
+	Year         *int     `json:"year,omitempty"`
+	AgeMin       *int     `json:"age_min,omitempty"`
+	AudioLang    string   `json:"audio_lang,omitempty"`
+	IsDubbed     bool     `json:"is_dubbed,omitempty"`
+	URL          string   `json:"url,omitempty"`
+	RuntimeMin   *int     `json:"runtime_min,omitempty"`
+	Tags         []string `json:"tags,omitempty"`
+	Collection   string   `json:"collection,omitempty"`
+	Director     string   `json:"director,omitempty"`
+	PosterFile   string   `json:"poster_file,omitempty"`
+	PreviewFile  string   `json:"preview_file,omitempty"`
+	Seasons      []Season `json:"seasons,omitempty"`
+	Meta         *Meta    `json:"_meta,omitempty"`
 }

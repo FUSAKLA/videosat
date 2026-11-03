@@ -1,9 +1,9 @@
 {{define "content"}}<h1>Nastavení</h1>
 <table>
-<tr><th>Počet titulů</th><td>{{.Stats.Titles}}</td></tr>
-<tr><th>Soubory médií</th><td>{{.Stats.MediaFiles}} ({{.Media}})</td></tr>
-<tr><th>Volné místo na disku</th><td>{{.Free}}</td></tr>
-<tr><th>Verze aplikace</th><td>{{.Version}}</td></tr></table>
+<tr><th scope="row">Počet titulů</th><td>{{.Stats.Titles}}</td></tr>
+<tr><th scope="row">Soubory médií</th><td>{{.Stats.MediaFiles}} ({{.Media}})</td></tr>
+<tr><th scope="row">Volné místo na disku</th><td>{{.Free}}</td></tr>
+<tr><th scope="row">Verze aplikace</th><td>{{.Version}}</td></tr></table>
 <h2>Vzhled</h2>
 <form method="post" action="/admin/settings">{{template "csrf" .CSRF}}
 <div class="compact">
@@ -22,7 +22,7 @@
 <p class="hint">Klikni na dlaždici a pozadí se přepne. Zvýrazněné je to, které se používá; kliknutí na něj pozadí vypne.</p>
 <div class="mgrid">
 <div class="mcard{{if not .Background}} sel{{end}}"><form method="post" action="/admin/background">{{template "csrf" .CSRF}}<input type="hidden" name="file" value=""><button class="tile none" type="submit">Bez pozadí</button></form></div>
-{{range .Items}}<div class="mcard{{if .IsBG}} sel{{end}}"><form method="post" action="/admin/background">{{template "csrf" $.CSRF}}<input type="hidden" name="file" value="{{if not .IsBG}}{{.File}}{{end}}"><button class="tile" type="submit" title="{{if .IsBG}}Vypnout pozadí{{else}}Použít jako pozadí{{end}}"><div class="frame"><img src="{{.URL}}" alt="" loading="lazy"></div></button></form>
-<div class="hint">{{.Width}}×{{.Height}} · {{.Size}}{{if and .Unused (not .IsBG)}} <a class="danger-link" href="/admin/media/{{.File}}/delete">Smazat</a>{{end}}</div></div>
+{{range .Items}}<div class="mcard{{if .IsBG}} sel{{end}}"><form method="post" action="/admin/background">{{template "csrf" $.CSRF}}<input type="hidden" name="file" value="{{if not .IsBG}}{{.File}}{{end}}"><button class="tile" type="submit" title="{{if .IsBG}}Vypnout pozadí{{else}}Použít jako pozadí{{end}}"><span class="frame"><img src="{{.URL}}" alt="" loading="lazy"></span></button></form>
+<div class="hint">{{.Width}}×{{.Height}} · {{.Size}}{{if and .Unused (not .IsBG)}} <a class="btn small danger" href="/admin/media/{{.File}}/delete">Smazat</a>{{end}}</div></div>
 {{end}}</div>
 <h2>Záloha</h2><div class="actions"><a class="btn" href="/api/v1/admin/backup">Stáhnout zálohu databáze</a></div>{{end}}

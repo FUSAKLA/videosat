@@ -138,6 +138,13 @@ func (p *Pages) bulkPage(w http.ResponseWriter, r *http.Request, sid string) {
 	}
 	snap := p.Catalog.Snapshot()
 	switch do {
+	case "delete":
+		hidden := make([][2]string, 0, len(d.IDs)+1)
+		for _, id := range d.IDs {
+			hidden = append(hidden, [2]string{"title", itoa(id)})
+		}
+		p.confirm(w, r, sid, "Opravdu smazat "+itoa(int64(len(d.IDs)))+" vybraných titulů včetně řad a epizod? Nejde to vrátit.", "/admin/titles/delete", titlesBack(r), hidden...)
+		return
 	case "tag":
 		for _, f := range snap.Facets(catalog.Query{}).Tags {
 			d.Names = append(d.Names, f.Value)

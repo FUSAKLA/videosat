@@ -8,9 +8,9 @@
 
   function renderRescan(r) {
     if (!r) return;
-    var st = $('rescan-state'), tbl = $('rescan-broken'), rows = $('rescan-rows'), PH = { links: 'kontrola odkazů', images: 'obnova obrázků', metadata: 'doplnění režie' };
+    var st = $('rescan-state'), tbl = $('rescan-broken'), rows = $('rescan-rows'), PH = { links: 'kontrola odkazů', images: 'obnova obrázků', metadata: 'doplnění údajů' };
     var bar = $('rescan-bar');
-    if (bar) { bar.parentNode.hidden = !r.running; bar.style.width = (r.total ? Math.min(100, 100 * r.done / r.total) : 0) + '%'; }
+    if (bar) { bar.parentNode.hidden = !r.running; var pct = r.total ? Math.min(100, 100 * r.done / r.total) : 0; bar.style.width = pct + '%'; bar.parentNode.setAttribute('aria-valuenow', Math.round(pct)); }
     if (r.running) st.textContent = 'Běží: ' + (PH[r.phase] || r.phase) + ' (' + r.done + ' / ' + r.total + ')';
     else if (r.finished && r.finished.indexOf('0001') !== 0) st.textContent = 'Poslední kontrola: ' + new Date(r.finished).toLocaleString('cs-CZ') + ', nefunkčních odkazů: ' + (r.broken || []).length + (r.refreshed ? ', obnoveno obrázků: ' + r.refreshed : '');
     else st.textContent = idleText;

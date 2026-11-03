@@ -46,3 +46,15 @@ func (s *Store) RecentSearches(ctx context.Context, limit int) ([]string, error)
 	}
 	return out, rows.Err()
 }
+
+// DeleteSearch removes one query from the history (the wording does not have to match in case or diacritics).
+func (s *Store) DeleteSearch(ctx context.Context, q string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM search_history WHERE norm = ?`, model.Fold(strings.Join(strings.Fields(q), " ")))
+	return err
+}
+
+// ClearSearches empties the history.
+func (s *Store) ClearSearches(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM search_history`)
+	return err
+}

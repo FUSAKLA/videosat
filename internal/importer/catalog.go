@@ -33,9 +33,13 @@ type Coverage struct {
 func coverageOf(t model.Title) Coverage {
 	c := Coverage{InCatalog: true, ID: t.ID, Poster: hasText(t.PosterFile), Preview: hasText(t.PreviewFile),
 		Runtime: t.RuntimeMin != nil, PlayURL: hasText(t.URL)}
+	dafEpisodes := 0 // DAFilms has no recording to make a GIF preview from, so these are not counted as missing a preview
 	for _, s := range t.Seasons {
 		for _, e := range s.Episodes {
 			c.Episodes++
+			if model.SourceOf(e.URL) == "dafilms" {
+				dafEpisodes++
+			}
 			if hasText(e.PosterFile) {
 				c.EpPosters++
 			}
@@ -50,14 +54,15 @@ func coverageOf(t model.Title) Coverage {
 		}
 	}
 	add(!c.Poster, "plakát")
-	add(!c.Preview, "preview")
+	onDAFilms := t.Source == "dafilms" || (c.Episodes > 0 && dafEpisodes == c.Episodes)
+	add(!c.Preview && !onDAFilms, "preview")
 	if t.Type == model.TypeFilm {
 		add(!c.Runtime, "délka")
 		add(!c.PlayURL, "odkaz")
 	} else {
 		add(c.Episodes == 0, "díly")
 		add(c.Episodes > c.EpPosters, fmt.Sprintf("plakáty dílů (%d/%d)", c.EpPosters, c.Episodes))
-		add(c.Episodes > c.EpPreviews, fmt.Sprintf("preview dílů (%d/%d)", c.EpPreviews, c.Episodes))
+		add(c.Episodes-dafEpisodes > c.EpPreviews, fmt.Sprintf("preview dílů (%d/%d)", c.EpPreviews, c.Episodes-dafEpisodes))
 	}
 	return c
 }

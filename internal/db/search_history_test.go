@@ -45,3 +45,18 @@ func mustRecent(t *testing.T, s *Store, n int) []string {
 	require.NoError(t, err)
 	return got
 }
+
+func TestSearchHistoryCanBeDeletedPerItemAndAll(t *testing.T) {
+	s, ctx := openMem(t), context.Background()
+	for _, q := range []string{"Krteček", "pohádky", "Mach a Šebestová"} {
+		require.NoError(t, s.RecordSearch(ctx, q))
+	}
+	require.NoError(t, s.DeleteSearch(ctx, "  KRTECEK "), "case, diacritics and spaces do not matter")
+	got, err := s.RecentSearches(ctx, 10)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Mach a Šebestová", "pohádky"}, got)
+	require.NoError(t, s.ClearSearches(ctx))
+	got, err = s.RecentSearches(ctx, 10)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}

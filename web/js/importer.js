@@ -7,7 +7,12 @@
   var LABEL = { idle: 'čeká na zařazení', queued: 've frontě', searching: 'hledá se', found: 'nalezeno', uploading: 'stahuje a nahrává',
     done: 'hotovo', duplicate: 'duplicita', not_found: 'nenalezeno', error: 'chyba', interrupted: 'přerušeno', paused: 'pozastaveno' };
   var PENDING = ['queued', 'searching', 'found', 'uploading'];
-  function isOK(e) { return e.coverage.in_catalog && !(e.coverage.missing || []).length && PENDING.indexOf(e.status) < 0; }
+  // finished: processed and complete, or a duplicate; a title that was imported and later deleted from the catalog stays finished (it does not return to the queue)
+  function isOK(e) {
+    if (PENDING.indexOf(e.status) >= 0) return false;
+    if ((e.status === 'done' || e.status === 'duplicate') && !e.coverage.in_catalog) return true; // a duplicate: the link is already in the catalog (maybe under another name)
+    return e.coverage.in_catalog && !(e.coverage.missing || []).length;
+  }
   var FILTERS = [
     ['notok', 'Nehotové', function (e) { return !isOK(e); }],
     ['pending', 'Ve frontě / rozpracované', function (e) { return PENDING.indexOf(e.status) >= 0; }],
@@ -64,7 +69,7 @@
     });
   }
   function updateButtons() {
-    $('sel-count').textContent = sel.size ? 'vybráno ' + sel.size : '';
+    $('sel-count').textContent = sel.size ? 'vybráno ' + sel.size : 'Pro akce nejdřív vyber položky';
     ['do-retry', 'do-pause', 'do-delete'].forEach(function (id) { $(id).disabled = sel.size === 0; });
     if (data) { var v = visible(); $('all').checked = v.length > 0 && v.every(function (e) { return sel.has(e.key); }); }
   }

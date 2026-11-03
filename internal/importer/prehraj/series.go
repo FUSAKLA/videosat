@@ -24,7 +24,7 @@ type Want struct {
 	Age        int      `json:"age,omitempty" yaml:"age,omitempty"`
 	Dub        bool     `json:"dub,omitempty" yaml:"dub,omitempty"`         // prefer and mark as dubbed
 	Eps        string   `json:"eps,omitempty" yaml:"eps,omitempty"`         // series: the episode counts of the seasons ("26,26") or "auto" (default)
-	MinMin     int      `json:"min_min,omitempty" yaml:"min_min,omitempty"` // film: the shortest recording in minutes (default 40)
+	MinMin     int      `json:"min_min,omitempty" yaml:"min_min,omitempty"` // film: the shortest recording in minutes (default 40); series: the shortest episode (default none)
 }
 
 // Found is the outcome of a search: the title for the catalog, the review report and the recordings whose images it needs
@@ -69,6 +69,12 @@ func parseEps(s string) (counts []int, auto bool, err error) {
 	return counts, false, nil
 }
 
+// filmSearchPages is how many result pages are read for a film (the film may not be on the first page of a popular name).
+const filmSearchPages = 3
+
+// maxSearchPages is how many result pages of the plain name search are read for a series.
+const maxSearchPages = 8
+
 // Series finds the recordings of a series and picks the best one for every episode.
 func Series(c *Client, cf Want) (*Found, error) {
 	eps := cf.Eps
@@ -79,14 +85,17 @@ func Series(c *Client, cf Want) (*Found, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := append([]string{cf.Name}, cf.Aka...)
+	names := searchNames(cf)
 	pool := map[string]Result{} // link -> recording
-	collect := func(q string) error {
-		rs, err := c.Search(q)
+	collect := func(q string, pages int) error {
+		rs, err := c.SearchPages(q, pages)
 		if err != nil {
 			return nil // a failed query only means fewer candidates
 		}
 		for _, r := range rs {
+			if cf.MinMin > 0 && r.Dur < cf.MinMin*60 {
+				continue
+			}
 			if cf.accepts(r.Title, names) {
 				pool[r.URL] = r
 			}
@@ -94,8 +103,9 @@ func Series(c *Client, cf Want) (*Found, error) {
 		return nil
 	}
 	for _, n := range names {
-		_ = collect(n)
+		_ = collect(n, maxSearchPages) // a series has many recordings, the site lists only a few per page
 	}
+	collect1 := func(q string) error { return collect(q, 1) }
 	// look up the missing episodes one by one; with -eps auto it stops after three consecutive misses
 	const maxSeasons, maxEpisodes = 12, 300
 	// some series have named episodes without any number ("Series - Episode name - CZ dabing"): then there is nothing to look up
@@ -112,13 +122,13 @@ func Series(c *Client, cf Want) (*Found, error) {
 			ep := Episode{si + 1, e}
 			// with a given episode count every episode is queried (even a found one): copies with the episode name and more to choose from are added
 			if !have(pool, ep) || (!auto && count > 0) {
-				_ = collect(fmt.Sprintf("%s S%02dE%02d", cf.Name, si+1, e))
+				_ = collect1(fmt.Sprintf("%s S%02dE%02d", cf.Name, si+1, e))
 			}
 			// fallback query forms only when the SxExx marker is not used in the recordings at all (saves queries)
 			if !have(pool, ep) && si == 0 && !usesSxE(pool) {
-				_ = collect(fmt.Sprintf("%s %d. díl", cf.Name, e))
+				_ = collect1(fmt.Sprintf("%s %d. díl", cf.Name, e))
 				if !have(pool, ep) {
-					_ = collect(fmt.Sprintf("%s %d", cf.Name, e))
+					_ = collect1(fmt.Sprintf("%s %d", cf.Name, e))
 				}
 			}
 			if have(pool, ep) {
@@ -241,7 +251,17 @@ func Series(c *Client, cf Want) (*Found, error) {
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("no episode of the series %q found", cf.Name)
 	}
+	if auto && len(keys) < 2 { // a single hit is most likely something else that only mentions the name ("Zdraví na talíři: Rumcajs")
+		return nil, fmt.Errorf("only one episode of the series %q found (%s), probably not the series; give -eps to take it anyway", cf.Name, chosenTitle(groups, keys[0]))
+	}
 	return &Found{Title: t, Report: report.String(), Recordings: chosen}, nil
+}
+
+func chosenTitle(groups map[Episode][]Result, k Episode) string {
+	if rs := groups[k]; len(rs) > 0 {
+		return rs[0].Title
+	}
+	return ""
 }
 
 func flag2(ok bool, s string) string {
@@ -278,18 +298,18 @@ func Film(c *Client, cf Want) (*Found, error) {
 	if minMin == 0 {
 		minMin = 40
 	}
-	names := append([]string{cf.Name}, cf.Aka...)
+	names := searchNames(cf)
 	pool := map[string]Result{}
 	var rej rejected
 	var all []Result // everything the searches returned, for the approximate pass
 	for i, n := range names {
 		if cf.Year > 0 && i == 0 {
-			if rs, err := c.Search(n + " " + strconv.Itoa(cf.Year)); err == nil {
+			if rs, err := c.SearchPages(n+" "+strconv.Itoa(cf.Year), filmSearchPages); err == nil {
 				addMatching(&cf, pool, rs, names, minMin, &rej)
 				all = append(all, rs...)
 			}
 		}
-		rs, err := c.Search(n)
+		rs, err := c.SearchPages(n, filmSearchPages)
 		if err != nil {
 			return nil, err
 		}
@@ -299,7 +319,7 @@ func Film(c *Client, cf Want) (*Found, error) {
 	approx := false
 	if len(pool) == 0 { // nothing by name: accept a recording whose words are only spelled a little differently (Kiriku / Kirikou)
 		for _, r := range all {
-			if r.Dur >= minMin*60 && !reBad.MatchString(r.Title) && cf.acceptsApprox(r.Title, names) {
+			if r.Dur >= minMin*60 && !reBad.MatchString(r.Title) && cf.acceptsApprox(r.Title, names) && cf.sameFilm(r.Title, names) {
 				pool[r.URL], approx = r, true
 			}
 		}
@@ -334,6 +354,19 @@ func Film(c *Client, cf Want) (*Found, error) {
 	return &Found{Title: t, Report: rep.String(), Recordings: []Result{best}}, nil
 }
 
+// searchNames are the names to search for: the name and the other names, except an alternative of one short word
+// ("Poli" for "Robocar Poli" would match "Na bitevním poli").
+func searchNames(cf Want) []string {
+	names := []string{cf.Name}
+	for _, a := range cf.Aka {
+		if w := words(a); len(w) == 1 && len([]rune(w[0])) < 5 {
+			continue
+		}
+		names = append(names, a)
+	}
+	return names
+}
+
 // rejected counts why the search results of a film were not taken (to say so when nothing is found).
 type rejected struct{ seen, short, bad, name int }
 
@@ -349,7 +382,7 @@ func addMatching(cf *Want, pool map[string]Result, rs []Result, names []string, 
 			rej.short++
 		case reBad.MatchString(r.Title):
 			rej.bad++
-		case !cf.accepts(r.Title, names):
+		case !cf.accepts(r.Title, names) || !cf.sameFilm(r.Title, names):
 			rej.name++
 		default:
 			pool[r.URL] = r
@@ -371,6 +404,37 @@ func (c *Want) accepts(title string, names []string) bool {
 		}
 	}
 	return false
+}
+
+// sameFilm rejects a recording that has the wanted words but is another film: a different year in its name, or a sequel
+// number right after the name ("Mimoni 2" is not "Mimoni").
+func (c *Want) sameFilm(title string, names []string) bool {
+	if c.Year > 0 {
+		for _, y := range reYearIn.FindAllString(title, -1) {
+			if n, _ := strconv.Atoi(y); n < c.Year-1 || n > c.Year+1 {
+				return false
+			}
+		}
+	}
+	tw := words(title)
+	for _, n := range names {
+		nw := words(n)
+		if len(nw) == 0 {
+			continue
+		}
+	scan:
+		for i := 0; i+len(nw) < len(tw); i++ {
+			for j, w := range nw {
+				if tw[i+j] != w {
+					continue scan
+				}
+			}
+			if next := tw[i+len(nw)]; len(next) == 1 && next >= "2" && next <= "9" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // acceptsApprox is accepts with words that may differ by a letter or two; a year in the recording name must be the wanted one.

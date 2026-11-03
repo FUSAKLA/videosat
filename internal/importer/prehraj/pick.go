@@ -21,6 +21,8 @@ func fold(s string) string { return foldMap.Replace(strings.ToLower(s)) }
 
 var (
 	reSxE       = regexp.MustCompile(`(?i)\bs(\d{1,2})\s*e(\d{1,3})\b`)
+	reSxEParen  = regexp.MustCompile(`(?i)\bs(\d{1,2})\s*e\s*\((\d{1,3})\)`) // "Mumínci S02E (2)"
+	reTitleN    = regexp.MustCompile(`(?i)[._ -]title\s?(\d{1,3})\b`)        // DVD tracks: "41-Vydrysek-Ocem-zpiva-reka.Title13"
 	reNxM       = regexp.MustCompile(`\b(\d{1,2})x(\d{1,3})\b`)
 	reDil       = regexp.MustCompile(`(?i)\b(\d{1,3})\.\s*díl\b|\bdíl\s*(\d{1,3})\b`)
 	reLeadNum   = regexp.MustCompile(`^\s*\(?(\d{1,3})\)?\s*(?:[.\-–)]\s|\.\p{L})`)
@@ -30,7 +32,7 @@ var (
 	reNoise     = regexp.MustCompile(`(?i)\b(s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3}|\d{3,4}p|cs|cz|czech|dabing|dab|dvbt|dvb-t|hd|hdtv|avi|mpg|mp4|mkv|romin|webrip|dvdrip)\b|\(romin\)|_`)
 	reDub       = regexp.MustCompile(`(?i)\b(cs|cz|dabing|dab|cesky|česky)\b|cz[ _-]?dab|dvbt_cz`)
 	reQuality   = regexp.MustCompile(`(?i)\b(\d{3,4})p\b`)
-	reBad       = regexp.MustCompile(`(?i)\b(trailer|upoutávka|upoutavka|ukázka|ukazka|sample|making of|rozhovor|kompletní|kompletni|všechny díly|vsechny dily|řada)\b`)
+	reBad       = regexp.MustCompile(`(?i)\b(trailer|upoutávka|upoutavka|ukázka|ukazka|sample|making of|rozhovor|kompletní|kompletni|všechny díly|vsechny dily|řada|horor|thriller|erotický|erotika|porno)\b`)
 )
 
 // Episode is a recognized episode (season 0 = unknown).
@@ -43,6 +45,9 @@ func parseEpisode(title string) (Episode, bool) {
 	if m := reSxE.FindStringSubmatch(title); m != nil {
 		return Episode{atoi(m[1]), atoi(m[2])}, true
 	}
+	if m := reSxEParen.FindStringSubmatch(title); m != nil {
+		return Episode{atoi(m[1]), atoi(m[2])}, true
+	}
 	if m := reNxM.FindStringSubmatch(title); m != nil {
 		return Episode{atoi(m[1]), atoi(m[2])}, true
 	}
@@ -52,6 +57,9 @@ func parseEpisode(title string) (Episode, bool) {
 			n = m[2]
 		}
 		return Episode{1, atoi(n)}, true
+	}
+	if m := reTitleN.FindStringSubmatch(title); m != nil {
+		return Episode{1, atoi(m[1])}, true
 	}
 	if m := reLeadNum.FindStringSubmatch(title); m != nil {
 		return Episode{1, atoi(m[1])}, true
@@ -111,6 +119,13 @@ func episodeName(phrases []string, title string, ep Episode) string {
 	if !strings.Contains(s, " ") && strings.Count(s, ".") >= 2 { // "Jak.Mach.A.Sebestova.1998": dots instead of spaces
 		s = strings.ReplaceAll(s, ".", " ")
 	}
+	if !strings.Contains(s, " ") && strings.Count(s, "-") >= 2 { // "Vydrysek-Ocem-zpiva-reka.Title13": hyphens instead of spaces
+		s = strings.NewReplacer("-", " ", ".", " ").Replace(s)
+	}
+	part := ""
+	if m := reTitleN.FindStringSubmatch(s); m != nil { // a DVD track: all have the same name, the number tells them apart
+		part, s = " (část "+strconv.Itoa(atoi(m[1]))+")", reTitleN.ReplaceAllString(s, " ")
+	}
 	for _, ph := range phrases { // "Čarodějné-pohádky-" (spaces replaced by hyphens) -> "Čarodějné pohádky "
 		if h := strings.ReplaceAll(ph, " ", "-"); h != ph {
 			s = regexp.MustCompile(`(?i)`+regexp.QuoteMeta(h)).ReplaceAllString(s, ph+" ")
@@ -151,7 +166,7 @@ func episodeName(phrases []string, title string, ep Episode) string {
 	if s == "" || regexp.MustCompile(`^\d+$`).MatchString(s) {
 		return fmt.Sprintf("Díl %d", ep.Number)
 	}
-	return sentenceCase(s)
+	return sentenceCase(s) + part
 }
 
 // score rates a candidate: quality, dubbing, size (a quality proxy) and agreement with the median duration.

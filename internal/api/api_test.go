@@ -641,6 +641,29 @@ func TestSearchHistoryEndpoint(t *testing.T) {
 	assert.Equal(t, 400, e.doAs("", "GET", "/api/v1/search-history?limit=0", nil).Code)
 }
 
+func TestSearchHistoryCanBeDeleted(t *testing.T) {
+	e := newEnv(t)
+	for _, q := range []string{"Pavouk", "Ovečka", "Krteček"} {
+		require.NoError(t, e.srv.store.RecordSearch(context.Background(), q))
+	}
+	del := func(path string, header bool) int {
+		r := httptest.NewRequest("DELETE", path, nil)
+		if header {
+			r.Header.Set("X-Katalog", "1")
+		}
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		return w.Code
+	}
+	assert.Equal(t, 400, del("/api/v1/search-history?q=Pavouk", false), "without the header (a page of another origin cannot send it)")
+	assert.Equal(t, 400, del("/api/v1/search-history", true), "neither q nor all")
+	assert.Equal(t, 204, del("/api/v1/search-history?q=pavouk", true))
+	items := decodeBody(t, e.doAs("", "GET", "/api/v1/search-history", nil))["items"].([]any)
+	assert.Equal(t, []any{"Krteček", "Ovečka"}, items)
+	assert.Equal(t, 204, del("/api/v1/search-history?all=1", true))
+	assert.Len(t, decodeBody(t, e.doAs("", "GET", "/api/v1/search-history", nil))["items"], 0)
+}
+
 func TestDirectorIsStoredAndValidated(t *testing.T) {
 	e := newEnv(t)
 	id := int(e.createFilm("Film", "https://example.org/a")["id"].(float64))

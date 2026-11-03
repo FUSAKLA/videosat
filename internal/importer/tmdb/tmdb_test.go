@@ -18,7 +18,7 @@ func fake(t *testing.T) *Client {
 		case "/search/movie":
 			switch q := strings.ToLower(r.URL.Query().Get("query")); {
 			case strings.Contains(q, "moře") || q == "song of the sea":
-				_, _ = w.Write([]byte(`{"results":[{"id":1,"title":"Píseň moře","original_title":"Song of the Sea","release_date":"2014-12-10","backdrop_path":"/abc.jpg"}]}`))
+				_, _ = w.Write([]byte(`{"results":[{"id":1,"title":"Píseň moře","original_title":"Song of the Sea","release_date":"2014-12-10","backdrop_path":"/abc.jpg","overview":" Příběh o selkie. "}]}`))
 			case q == "kiki":
 				_, _ = w.Write([]byte(`{"results":[{"id":2,"title":"Kiki","original_title":"A","release_date":"1989-07-29"},{"id":3,"title":"Kiki","original_title":"B","release_date":"2016-01-01"}]}`))
 			default:
@@ -46,6 +46,8 @@ func TestFindFilmByNameAndYear(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"Tomm Moore"}, r.Directors, "one director, no duplicates, no other jobs")
 	assert.Equal(t, 2014, r.Year)
+	assert.Equal(t, "Příběh o selkie.", r.Overview, "the description is trimmed")
+	assert.Equal(t, "Song of the Sea", r.OriginalName)
 
 	_, err = c.Find(context.Background(), Query{Names: []string{"Píseň moře"}, Year: 1990})
 	assert.ErrorIs(t, err, ErrNoMatch, "the year does not fit")
@@ -77,7 +79,7 @@ func TestBackdropIsTheSharpPosterOfASureMatch(t *testing.T) {
 	c.ImageBase = "https://img.example"
 	u, err := c.Backdrop(context.Background(), Query{Names: []string{"Píseň moře"}, Year: 2014})
 	require.NoError(t, err)
-	assert.Equal(t, "https://img.example/w780/abc.jpg", u)
+	assert.Equal(t, "https://img.example/w1280/abc.jpg", u)
 
 	_, err = c.Backdrop(context.Background(), Query{Names: []string{"Kiki"}})
 	assert.ErrorIs(t, err, ErrAmbiguous, "no guessing")

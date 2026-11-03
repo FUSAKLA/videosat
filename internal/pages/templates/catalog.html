@@ -16,8 +16,8 @@
 {{else}}<main class="grid {{.GridClass}}">
 {{range .Tiles}}<div class="cell"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
 <a class="card-link" href="{{.Detail}}"{{if .External}} rel="noopener noreferrer"{{end}} aria-label="{{if .External}}Přehrát {{end}}{{.Name}}"></a>
-<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}<div class="tags">{{if .Pinned}}<span class="pin" title="Připnuto">{{template "pin"}}</span>{{end}}{{with .Badge}}<span class="badge {{.Class}}" title="{{.Text}}">{{.Short}}</span>{{end}}</div>{{if .Strip}}<div class="strip">{{if not .External}}{{template "stack"}}{{end}}<span>{{.Strip}}</span></div>{{end}}</div>
-<div class="cap"><div class="name">{{.Name}}</div><div class="metarow"><div class="meta">{{.Meta}}</div>{{template "src" .Src}}</div></div>
+<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}<div class="tags">{{if .Length}}<span class="len">{{.Length}}</span>{{end}}{{if .Pinned}}<span class="pin" title="Připnuto">{{template "pin"}}</span>{{end}}{{with .Badge}}<span class="badge {{.Class}}" title="{{.Text}}">{{.Short}}</span>{{end}}</div>{{if .Strip}}<div class="strip">{{if not .External}}{{template "stack"}}{{end}}<span>{{.Strip}}</span></div>{{end}}</div>
+<div class="cap"><div class="name">{{.Name}}</div><div class="metarow"><div class="meta">{{.GridMeta}}</div>{{template "src" .Src}}</div></div>
 {{if .Play}}<a class="tile-play" href="{{.Play}}" rel="noopener noreferrer" aria-label="{{.PlayLabel}}">{{template "play"}}</a>{{end}}
 </div>
 {{end}}</main>

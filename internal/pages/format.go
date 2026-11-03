@@ -104,11 +104,14 @@ func csfdBadge(percent *int) *Badge {
 	return &Badge{Text: fmt.Sprintf("ČSFD %d %%", *percent), Short: fmt.Sprintf("%d %%", *percent), Class: cls}
 }
 
+// hues is the number of hueN classes in catalog.css (30° apart).
+const hues = 12
+
 // colorClass picks a stable hue (class hueN in CSS) from the name for a fallback tile.
 func colorClass(name string) string {
 	h := 0
 	for _, r := range name {
-		h = (h*31 + int(r)) % 36
+		h = (h*31 + int(r)) % hues
 	}
 	return fmt.Sprintf("hue%d", h)
 }

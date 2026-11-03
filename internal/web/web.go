@@ -3,9 +3,12 @@ package web
 
 import (
 	"log/slog"
+	"mime"
 	"net/http"
 	"time"
 )
+
+func init() { _ = mime.AddExtensionType(".webmanifest", "application/manifest+json") }
 
 const csp = "default-src 'self'; img-src 'self' data:"
 

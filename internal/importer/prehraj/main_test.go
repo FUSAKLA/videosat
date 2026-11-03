@@ -67,6 +67,28 @@ func TestMatchesNameIgnoresDiacritics(t *testing.T) {
 	if !matchesName("Mimoni: Padouch přichází", "Mimoni - Padouch přichází (2022) CZ dabing") || !matchesName("Letadla 2: Hasiči a záchranáři", "Letadla 2 - Hasiči a záchranáři") {
 		t.Error("punctuation of the searched name must not have to be in the recording name")
 	}
+	if got := searchNames(Want{Name: "Robocar Poli", Aka: []string{"Poli", "Robocar Poli CZ", "Kiriku"}}); len(got) != 3 {
+		t.Errorf("a one-word alternative shorter than 5 letters must be dropped, got %v", got)
+	}
+	if !reBad.MatchString("Temné podezření (2021) thriller horor") || reBad.MatchString("Belle (2021) anime CZ dabing") {
+		t.Error("horror and thriller recordings are not for a children's catalog")
+	}
+	if ep, ok := parseEpisode("Muminci S02E (2)"); !ok || ep != (Episode{2, 2}) {
+		t.Errorf("S02E (2) is season 2 episode 2, got %v", ep)
+	}
+	if ep, ok := parseEpisode("41-Vydrysek-Ocem-zpiva-reka.Title13"); !ok || ep != (Episode{1, 13}) {
+		t.Errorf("a DVD track Title13 is episode 13, got %v", ep)
+	}
+	if got := episodeName([]string{"Vydrýsek"}, "41-Vydrysek-Ocem-zpiva-reka.Title13", Episode{1, 13}); got != "Ocem zpiva reka (část 13)" {
+		t.Errorf("episode name of a DVD track: %q", got)
+	}
+	w := Want{Name: "Mimoni", Year: 2015}
+	if w.sameFilm("Mimoni 2 CZ dabing 1080p", []string{"Mimoni"}) || w.sameFilm("Mimoni (2022) CZ", []string{"Mimoni"}) || !w.sameFilm("Mimoni (2015) CZ dabing", []string{"Mimoni"}) {
+		t.Error("a sequel number or another year means another film")
+	}
+	if !(&Want{Name: "Auta 2", Year: 2011}).sameFilm("Auta 2 2011 CZ", []string{"Auta 2"}) {
+		t.Error("a number that is part of the name is fine")
+	}
 	if !matchesNameApprox("Kirikou a čarodějnice", "Kiriku a čarodějnice (1998) CZ") || !matchesNameApprox("Ernest a Celestina", "Ernest a Célestine CZ dabing") {
 		t.Error("a word spelled a little differently must match approximately")
 	}

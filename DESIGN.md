@@ -84,11 +84,11 @@ Vestavěný prohlížeč projektoru (Chrome engine, neznámá verze), kurzor se 
 
 1. Prvky používané za sebou jsou blízko sebe; protichůdná tlačítka (Předchozí / Další, Vymazat / Hotovo) těsně vedle sebe.
 2. Kurzor po kliknutí zůstává na místě, proto je v detailu obrovské ▶ Přehrát a i obrázek je odkaz na přehrání.
-3. Žádné mrtvé zóny: klikací plocha zahrnuje mezery. Cíle jsou 48 px a větší, ovládání zřetelný 4 px obrys fokusu.
+3. Žádné mrtvé zóny: klikací plocha zahrnuje mezery. Cíle jsou aspoň 40 px (hlavní akce 48 px; 32 px smí mít jen sekundární filtrační čipy a přepínač pohledu), ovládání zřetelný obrys fokusu. Obrys se nesmí ořezávat rodičem s `overflow: hidden` (nechat kolem místo).
 4. Stav (filtry, stránka, hledání, pohled dlaždice/seznam) je vždy v URL; Zpět vrací na stejný stav. Odkaz Zpět v detailu vede na katalog s dotazem z parametru `from`, ne `history.back()`.
 5. Rozložení se nesmí pod rukama posouvat (čipy štítků mají stabilní sadu a pořadí, vyhrazená místa).
 6. Hover náhled je jen bonus: hraje nejvýš jedna dlaždice, prodleva 600 ms, vše funguje i kliknutím.
-7. Kompatibilita: JS na úrovni ES2017 (bez `?.`, `??`), žádné knihovny; CSS bez `:is()`, `:where()`, `inset`; `:focus-visible` vždy spolu s `:focus`.
+7. Kompatibilita: JS na úrovni ES2017 (bez `?.`, `??`), žádné knihovny; CSS bez `:is()`, `:where()`, `:has()`, `inset`; `:focus-visible` vždy spolu s `:focus`.
 
 Hodnoty (počty dlaždic, stránkování, `DetailImagePlays`) jsou konstanty v `internal/pages/pages.go` a musí odpovídat třídám `cols-N`/`rows-N` v `web/css/catalog.css`.
 
@@ -111,3 +111,13 @@ Seznam „co chceme“ je v tabulce `wanted`. Importér najde položku na DAFilm
 `make test` = `go vet`, `gofmt`, `go test ./...`; testy pokrývají validaci, atomicitu hromadných operací, duplicity, filtry a pásma, autentizaci, média (limity, útoky přes název, symlinky), shodu route table s OpenAPI a stránky. Na Pi: `make test-on-pi` a `deploy/smoke.sh`.
 
 **Neověřeno na skutečném zařízení:** běh na ARMv7 (`cmd/spike` ověří SQLite), výkon na Pi 3 (cíl: 500 titulů do 200 ms, stránka do 2 s, paměť do 100 MB), chování prohlížeče projektoru (diagnostika) a 30 minut procházení bez pádu.
+
+
+## Sdílené tokeny a UI konvence
+
+- Barvy (obě témata), `--u`, `--radius*` jsou v `web/css/tokens.css`; `catalog.css` i `admin.css` je jen používají. Motiv z nastavení (`data-theme`) platí i v administraci. Stavové barvy (`--ok`, `--warn`, `--info`, `--neutral`, `--paused`, `--danger`) jsou čitelné jako text i jako pozadí pod `--pill-on-text` v obou motivech; v CSS žádné doslovné barvy stavů.
+- Písmo v katalogu jen z `--fs-xs/s/m/l/xl`; mezery násobky `--u` (půl kroku výjimečně).
+- Administrace: tlačítka ve formuláři `Primární, Zrušit`, destruktivní akce vpravo (`.push`). Slovesa: *Smazat* = nevratně zrušit záznam, *Odebrat* = zrušit vazbu (štítek, kolekce, položka seznamu). Pojmy: *Obrázek* (hlavní obrázek titulu), *GIF náhled*, *Zkontrolovat* (suchý běh před uložením).
+- Přepínače stránek jsou `<nav>` s `aria-current="page"`, ne `role=tab`.
+- Mobil (`max-width: 800px`): katalog se přepne na rolující rozložení (pevné písmo 16 px, 2–3 dlaždice v řadě, hlavička a stránkování přilepené, ovladače 44 px); projektorové rozložení se nemění. Počty dlaždic na stránku zůstávají konstanty z `pages.go`.
+- PWA: `web/manifest.webmanifest`, ikony v `web/icons/` a `web/sw.js` (cache jen statických souborů, HTML se nikdy nekešuje). Service worker a instalace jako aplikace fungují jen na `https://` nebo `localhost`; na `http://<IP v LAN>` prohlížeč službu nezaregistruje a „Přidat na plochu“ otevře jen záložku. Chceš-li instalovatelnou aplikaci, dej před aplikaci TLS (např. reverzní proxy nebo Tailscale `serve`).

@@ -20,7 +20,7 @@ import (
 const importerImage = 428
 
 // refreshBackdrops replaces the poster of the films and series that have only a small one from the snapshots by the backdrop
-// from TMDB (780 px wide, 16:9) when the title has exactly one match there. It is the way to a sharp poster: the snapshots of
+// from TMDB (1280 px wide, 16:9, shrunk by the media library to the poster limit) when the title has exactly one match there. It is the way to a sharp poster: the snapshots of
 // prehraj.to are at most 428 px wide.
 func (s *Service) refreshBackdrops(ctx context.Context, scope []model.Title) {
 	store, ok := s.p.sink.(ImageStore)
@@ -92,8 +92,8 @@ func (s *Service) backdropOf(ctx context.Context, store ImageStore, dir string, 
 	u, err := s.p.tmdb.Backdrop(ctx, tmdb.Query{Series: t.Type == model.TypeSeries, Names: names, Year: year})
 	switch {
 	case errors.Is(err, tmdb.ErrNoMatch) || errors.Is(err, tmdb.ErrAmbiguous):
-		s.log.Debugf("rescan: poster of %q: no sure match on TMDB", t.Name)
-		remember()
+		// not remembered: a corrected name or year, or a new TMDB entry, is picked up by the next run
+		s.log.Infof("rescan: poster of %q: no sure match on TMDB", t.Name)
 		return backdropNone
 	case err != nil:
 		s.log.Warnf("rescan: poster of %q: %v", t.Name, err)
@@ -129,7 +129,10 @@ func (s *Service) backdropOf(ctx context.Context, store ImageStore, dir string, 
 	return backdropReplaced
 }
 
-// download saves a picture (at most 2 MB) to a file.
+// maxDownload is the largest picture taken from TMDB; the media library shrinks it afterwards.
+const maxDownload = 8 << 20
+
+// download saves a picture (at most maxDownload bytes) to a file.
 func download(ctx context.Context, url, dst string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -144,9 +147,12 @@ func download(ctx context.Context, url, dst string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d for %s", resp.StatusCode, strings.SplitN(url, "?", 2)[0])
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxDownload+1))
 	if err != nil {
 		return err
+	}
+	if len(b) > maxDownload {
+		return fmt.Errorf("the picture is larger than %d MB", maxDownload>>20)
 	}
 	return os.WriteFile(dst, b, 0o644)
 }

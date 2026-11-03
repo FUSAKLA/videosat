@@ -91,6 +91,7 @@ func (s *Server) Routes() []Route {
 		{"GET", v + "/titles/{id}/random-episode", false, s.randomEpisode},
 		{"GET", v + "/suggest", false, s.suggest},
 		{"GET", v + "/search-history", false, s.searchHistory},
+		{"DELETE", v + "/search-history", false, s.clearSearchHistory},
 		{"GET", v + "/filters", false, s.filters},
 		{"GET", v + "/tags", false, s.listTags},
 		{"GET", v + "/settings", false, s.getSettings},

@@ -305,6 +305,10 @@ func sortItems(items []*Item, mode string, pinnedFirst bool) {
 			if r, decided := desc(a.CsfdPercent, b.CsfdPercent); decided {
 				return r
 			}
+		case "-played":
+			if a.PlayCount != b.PlayCount {
+				return a.PlayCount > b.PlayCount
+			}
 		}
 		return byName(a, b)
 	})

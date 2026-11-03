@@ -18,7 +18,7 @@ import (
 
 const defaultBase = "https://api.themoviedb.org/3"
 
-// imageBase is where the pictures are (the size is part of the path: w780 is 780 px wide).
+// imageBase is where the pictures are (the size is part of the path: w1280 is 1280 px wide).
 const imageBase = "https://image.tmdb.org/t/p"
 
 var (
@@ -37,9 +37,12 @@ type Query struct {
 
 // Result is what was found.
 type Result struct {
-	ID        int
-	Directors []string
-	Year      int
+	ID           int
+	Directors    []string
+	Year         int
+	Rating       int    // user score in percent, 0 = none
+	Overview     string // the description in Czech (empty when TMDB has none)
+	OriginalName string // the original title
 }
 
 // Client talks to the TMDB API.
@@ -99,14 +102,17 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, out an
 }
 
 type candidate struct {
-	ID            int    `json:"id"`
-	Title         string `json:"title"`
-	OriginalTitle string `json:"original_title"`
-	Name          string `json:"name"`
-	OriginalName  string `json:"original_name"`
-	ReleaseDate   string `json:"release_date"`
-	FirstAirDate  string `json:"first_air_date"`
-	BackdropPath  string `json:"backdrop_path"`
+	ID            int     `json:"id"`
+	Title         string  `json:"title"`
+	OriginalTitle string  `json:"original_title"`
+	Name          string  `json:"name"`
+	OriginalName  string  `json:"original_name"`
+	ReleaseDate   string  `json:"release_date"`
+	FirstAirDate  string  `json:"first_air_date"`
+	BackdropPath  string  `json:"backdrop_path"`
+	Overview      string  `json:"overview"`
+	VoteAverage   float64 `json:"vote_average"`
+	VoteCount     int     `json:"vote_count"`
 }
 
 func (c candidate) names() []string {
@@ -201,7 +207,7 @@ func (c *Client) match(ctx context.Context, q Query) (candidate, error) {
 	return cand, nil
 }
 
-// Backdrop returns the address of the backdrop (a 16:9 picture, width 780 px) of the title, ErrNoMatch when there is none.
+// Backdrop returns the address of the backdrop (a 16:9 picture, width 1280 px; the media library shrinks it to the poster limit) of the title, ErrNoMatch when there is none.
 func (c *Client) Backdrop(ctx context.Context, q Query) (string, error) {
 	cand, err := c.match(ctx, q)
 	if err != nil {
@@ -214,7 +220,7 @@ func (c *Client) Backdrop(ctx context.Context, q Query) (string, error) {
 	if base == "" {
 		base = imageBase
 	}
-	return base + "/w780" + cand.BackdropPath, nil
+	return base + "/w1280" + cand.BackdropPath, nil
 }
 
 // Find looks the title up and returns its directors (the creators of a series). ErrNoMatch and ErrAmbiguous are expected
@@ -237,10 +243,19 @@ func (c *Client) Find(ctx context.Context, q Query) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if len(dirs) == 0 {
+	orig := cand.OriginalTitle
+	if q.Series {
+		orig = cand.OriginalName
+	}
+	rating := 0
+	if cand.VoteCount > 0 {
+		rating = int(cand.VoteAverage*10 + 0.5)
+	}
+	res := Result{Rating: rating, ID: cand.ID, Directors: dirs, Year: cand.year(), Overview: strings.TrimSpace(cand.Overview), OriginalName: strings.TrimSpace(orig)}
+	if len(dirs) == 0 && res.Overview == "" {
 		return Result{}, ErrNoMatch
 	}
-	return Result{ID: cand.ID, Directors: dirs, Year: cand.year()}, nil
+	return res, nil
 }
 
 func (c *Client) directors(ctx context.Context, id int, kind string) ([]string, error) {

@@ -9,7 +9,7 @@
   function update() {
     var n = picks.filter(function (c) { return c.checked; }).length;
     [].forEach.call(document.querySelectorAll('.menu-body button'), function (b) { b.disabled = n === 0; });
-    $('pick-count').textContent = n ? 'vybráno: ' + n : '';
+    $('pick-count').textContent = n ? 'vybráno: ' + n : 'Pro akce nejdřív vyber tituly';
     $('pick-all').checked = n > 0 && n === picks.length;
   }
   picks.forEach(function (c) { c.addEventListener('change', update); });

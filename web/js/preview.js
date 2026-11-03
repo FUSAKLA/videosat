@@ -8,7 +8,6 @@
   }
 
   document.addEventListener('visibilitychange', function () { if (document.hidden) { end(); } });
-  document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
   function attach(cell) {
     var img = cell.querySelector('img');

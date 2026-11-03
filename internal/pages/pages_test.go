@@ -110,9 +110,10 @@ func TestCatalogRendersTilesWithPlayLinks(t *testing.T) {
 		series("Ukázkový seriál", ep("https://example.org/s1e1", 11), ep("https://example.org/s1e2", 12)))
 	body := e.get("/").Body.String()
 	assert.Contains(t, body, "Ukázkový film")
-	assert.Contains(t, body, `href="https://example.org/film"`, "▶ filmu vede rovnou na video")
+	assert.Regexp(t, `href="/play\?t=\d+"`, body, "the ▶ of a film goes through /play, which counts the play")
 	assert.Regexp(t, `href="/api/v1/titles/\d+/random-episode"`, body, "the ▶ of a series goes to a random episode")
-	assert.Contains(t, body, "84 min · CZ")
+	assert.Contains(t, body, `<span class="len">84 min</span>`, "the runtime is over the image, top left")
+	assert.Contains(t, body, "Film · CZ", "and not repeated in the caption")
 	assert.Contains(t, body, "2 řady")
 	assert.Contains(t, body, "Strana 1 / 1")
 	assert.Contains(t, body, `class="btn is-disabled"`, "a disabled pager button stays in place")
@@ -210,7 +211,7 @@ func TestFilmDetailHasPlayLinkAndBackLink(t *testing.T) {
 	e.seed(film("Film", "https://example.org/film", 84))
 	id := e.srv.Catalog().Snapshot().List(catalogQuery())[0].ID
 	body := e.get("/title.html?id=" + itoa(id) + "&from=" + url.QueryEscape("type=film&page=2")).Body.String()
-	assert.Contains(t, body, `class="btn primary" href="https://example.org/film"`)
+	assert.Contains(t, body, `class="btn primary" href="/play?t=`+itoa(id)+`"`)
 	assert.Contains(t, body, `rel="noopener noreferrer"`)
 	assert.Contains(t, body, `href="/?page=2&amp;type=film"`, "Back is a link to the catalog, not history.back")
 	assert.Equal(t, 404, e.get("/title.html?id=999").Code)
@@ -441,6 +442,34 @@ func TestAdminSeriesSeasonsEpisodesAndBulk(t *testing.T) {
 	assert.Contains(t, conf.Body.String(), "Opravdu smazat epizodu")
 	assert.Equal(t, 303, a.post("/admin/episodes/"+itoa(first)+"/delete", url.Values{}).Code)
 	assert.Len(t, a.srv.Catalog().Snapshot().Get(1).Seasons[0].Episodes, 3)
+
+	epPage := a.getPage("/admin/titles/" + titleID).Body.String()
+	assert.Contains(t, epPage, `class="imgpick"`, "episode images are chosen from thumbnails")
+	assert.Contains(t, epPage, `name="poster_`+itoa(cur0ID(a))+`"`)
+
+	// the whole season is saved from one form; ↓ saves everything first and then moves that episode
+	cur := a.srv.Catalog().Snapshot().Get(1).Seasons[0].Episodes
+	form := url.Values{"action": {"down:" + itoa(cur[0].ID)}}
+	for i, ep := range cur {
+		id := itoa(ep.ID)
+		form.Add("ep", id)
+		form.Set("name_"+id, "Díl "+itoa(int64(i)+10))
+		form.Set("url_"+id, ep.URL)
+		form.Set("runtime_"+id, "7")
+	}
+	saved := a.post("/admin/seasons/"+seasonID+"/episodes/save", form)
+	require.Equal(t, 303, saved.Code, saved.Body.String())
+	after := a.srv.Catalog().Snapshot().Get(1).Seasons[0].Episodes
+	require.Len(t, after, 3)
+	assert.Equal(t, cur[1].URL, after[0].URL, "moved down")
+	assert.Equal(t, cur[0].URL, after[1].URL)
+	assert.Equal(t, "Díl 10", *after[1].Name, "every row is saved, not just the moved one")
+	assert.Equal(t, "Díl 11", *after[0].Name)
+
+	form.Set("runtime_"+itoa(cur[2].ID), "x")
+	form.Set("action", "save")
+	badSave := a.post("/admin/seasons/"+seasonID+"/episodes/save", form)
+	assert.Contains(t, badSave.Header().Get("Location"), "err=")
 }
 
 func TestAdminDeleteTitleNeedsConfirmation(t *testing.T) {
@@ -1068,4 +1097,78 @@ func TestAdminTitleSearchFindsTags(t *testing.T) {
 	body := a.getPage("/admin/titles?q=pixar").Body.String()
 	assert.Contains(t, body, ">Auta<")
 	assert.NotContains(t, body, ">Jiný<")
+}
+
+func cur0ID(a *admin) int64 { return a.srv.Catalog().Snapshot().Get(1).Seasons[0].Episodes[0].ID }
+
+func TestPlayCountsAndSortsTheCatalogByPlays(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("Alfa", "https://example.org/alfa", 80), film("Beta", "https://example.org/beta", 80),
+		series("Gama", ep("https://example.org/g1", 11), ep("https://example.org/g2", 12)))
+	names := func() []string {
+		var out []string
+		for _, it := range e.srv.Catalog().Snapshot().List(catalogQueryPlayed()) {
+			out = append(out, it.Name)
+		}
+		return out
+	}
+	assert.Equal(t, []string{"Alfa", "Beta", "Gama"}, names(), "without plays by name")
+
+	var beta int64
+	for _, it := range e.srv.Catalog().Snapshot().List(catalogQuery()) {
+		if it.Name == "Beta" {
+			beta = it.ID
+		}
+	}
+	for range 2 {
+		rec := e.get("/play?t=" + itoa(beta))
+		assert.Equal(t, 302, rec.Code)
+		assert.Equal(t, "https://example.org/beta", rec.Header().Get("Location"))
+	}
+	assert.Equal(t, 302, e.get("/play?e=1").Code, "an episode counts for its series")
+	assert.Equal(t, []string{"Beta", "Gama", "Alfa"}, names(), "the most played first, the rest by name")
+	assert.Equal(t, 404, e.get("/play?t=999").Code)
+}
+
+func TestAdminBulkDeleteAsksFirst(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("Smazat 1", "https://example.org/d1", 10), film("Smazat 2", "https://example.org/d2", 10), film("Nechat", "https://example.org/k", 10))
+	a := e.login()
+	ids := []string{}
+	for _, it := range a.srv.Catalog().Snapshot().List(catalogQuery()) {
+		if strings.HasPrefix(it.Name, "Smazat") {
+			ids = append(ids, itoa(it.ID))
+		}
+	}
+	require.Len(t, ids, 2)
+	ask := a.post("/admin/bulk", url.Values{"do": {"delete"}, "title": ids})
+	require.Equal(t, 200, ask.Code)
+	assert.Contains(t, ask.Body.String(), "Opravdu smazat 2 vybraných titulů")
+	assert.Len(t, a.srv.Catalog().Snapshot().List(catalogQuery()), 3, "asking deletes nothing")
+	done := a.post("/admin/titles/delete", url.Values{"title": ids})
+	require.Equal(t, 303, done.Code)
+	left := a.srv.Catalog().Snapshot().List(catalogQuery())
+	require.Len(t, left, 1)
+	assert.Equal(t, "Nechat", left[0].Name)
+}
+
+func TestDetailLinksToTMDBWithItsScore(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("Totoro", "https://example.org/t", 86))
+	require.NoError(t, e.store.SetTMDB(context.Background(), 1, 8392, 80))
+	require.NoError(t, e.srv.Reload(context.Background()))
+	body := e.get("/title.html?id=1").Body.String()
+	assert.Contains(t, body, `href="https://www.themoviedb.org/movie/8392"`)
+	assert.Contains(t, body, "80 %")
+	assert.Contains(t, body, "TMDB ↗")
+	assert.Contains(t, body, "Hledat na ČSFD", "no CSFD link: a search link instead")
+}
+
+func TestAdminTitlesListShowsWhatIsMissing(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("Bez obrázku", "https://example.org/f", 80))
+	a := e.login()
+	body := a.getPage("/admin/titles").Body.String()
+	assert.Contains(t, body, "chybí: plakát, preview")
+	assert.NotContains(t, body, "chybí: plakát, preview, délka", "the runtime is set")
 }

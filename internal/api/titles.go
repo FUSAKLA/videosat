@@ -4,6 +4,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"katalog/internal/catalog"
 	"katalog/internal/db"
@@ -158,6 +159,30 @@ func (s *Server) searchHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// clearSearchHistory removes one query (?q=) or, with all=1, the whole history. Open like the history itself (the household
+// shares it, as it shares the pins); a browser page of another origin cannot send it, because it needs the X-Katalog header.
+func (s *Server) clearSearchHistory(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Katalog") != "1" {
+		writeErrorf(w, http.StatusBadRequest, "bad_request", "Chybí hlavička X-Katalog: 1.")
+		return
+	}
+	var err error
+	switch q := r.URL.Query(); {
+	case q.Get("all") == "1":
+		err = s.store.ClearSearches(r.Context())
+	case strings.TrimSpace(q.Get("q")) != "":
+		err = s.store.DeleteSearch(r.Context(), q.Get("q"))
+	default:
+		s.fail(w, r, model.FieldErrors{"q": "zadej dotaz nebo all=1"})
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) filters(w http.ResponseWriter, r *http.Request) {

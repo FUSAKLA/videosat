@@ -1,24 +1,33 @@
 {{define "csrf"}}<input type="hidden" name="_csrf" value="{{.}}">{{end}}
 {{define "content"}}{{end}}
+{{define "addtabs"}}<nav class="tabs" aria-label="Způsob přidání"><a href="/admin/importer/add"{{if eq . "quick"}} class="on" aria-current="page"{{end}}>Rychle</a><a href="/admin/importer/add?tab=advanced"{{if eq . "advanced"}} class="on" aria-current="page"{{end}}>Podrobně</a><a href="/admin/titles/new"{{if eq . "manual"}} class="on" aria-current="page"{{end}}>Ručně</a></nav>{{end}}
 {{define "base"}}<!doctype html>
-<html lang="cs">
+<html lang="cs" data-theme="{{.Theme}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} – Katalog</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="theme-color" content="{{if eq .Theme "light"}}#ECECEF{{else}}#131316{{end}}">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="/css/tokens.css">
 <link rel="stylesheet" href="/css/admin.css">
 {{if .Background}}<link rel="stylesheet" href="/bg.css">{{end}}
 </head>
 <body{{if .Background}} class="has-bg"{{end}}>
-{{if .Nav}}<nav class="nav"><a class="to-catalog" href="/">Katalog</a>{{range .Nav}}<a href="{{.Href}}"{{if eq .Key $.Active}} class="active"{{end}}>{{.Label}}</a>{{end}}
+{{if .Nav}}<nav class="nav" aria-label="Administrace"><a class="to-catalog" href="/">Katalog</a>{{range .Nav}}<a href="{{.Href}}"{{if eq .Key $.Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>{{end}}
 <form method="post" action="/admin/logout">{{template "csrf" .CSRF}}<button type="submit">Odhlásit</button></form></nav>{{end}}
 <main>
-{{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
-{{if .Error}}<div class="flash bad">{{.Error}}</div>{{end}}
+{{if .Flash}}<div class="flash" role="status">{{.Flash}}</div>{{end}}
+{{if .Error}}<div class="flash bad" role="alert">{{.Error}}</div>{{end}}
 {{template "content" .}}
 </main>
 <script src="/js/toc.js"></script>
+<script src="/js/menu.js"></script>
+<script src="/js/pwa.js"></script>
 {{block "scripts" .}}{{end}}
 </body>
 </html>

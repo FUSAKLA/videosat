@@ -1,18 +1,18 @@
-{{define "content"}}<h1>{{if .Editing}}Upravit položku{{else}}Přidat do seznamu{{end}}</h1>
-{{if not .Editing}}<div class="tabs" role="tablist"><a href="/admin/importer/add" role="tab"{{if not .Advanced}} class="on" aria-selected="true"{{end}}>Rychle</a><a href="/admin/importer/add?tab=advanced" role="tab"{{if .Advanced}} class="on" aria-selected="true"{{end}}>Podrobně</a><a href="/admin/titles/new" role="tab">Ručně</a></div>{{end}}
+{{define "content"}}<h1>{{if .Editing}}Upravit položku{{else}}Přidat titul{{end}}</h1>
+{{if not .Editing}}{{if .Advanced}}{{template "addtabs" "advanced"}}{{else}}{{template "addtabs" "quick"}}{{end}}{{end}}
 {{if not .Advanced}}
 <form method="post" action="/admin/importer/quick">{{template "csrf" .CSRF}}
-<label class="field"><span class="label">Co chceš v katalogu (jeden název na řádek; seriál označ na konci „(seriál)“, jinak se bere film)</span><textarea name="names" rows="4" placeholder="Pan Karton (seriál)&#10;Můj soused Totoro" required></textarea></label>
+<label class="field"><span class="label">Co chceš v katalogu <span class="req" aria-hidden="true">*</span></span><textarea name="names" rows="4" placeholder="Pan Karton (seriál)&#10;Můj soused Totoro" required></textarea><span class="hint">Jeden název na řádek. Seriál označ na konci „(seriál)“, jinak se bere film.</span></label>
 <div class="actions"><button class="btn primary" type="submit">Přidat a zpracovat</button></div>
 </form>{{else}}
 <form method="post" action="/admin/importer/save">{{template "csrf" .CSRF}}
 <input type="hidden" name="old_key" value="{{.Form.OldKey}}">
 <div class="row2">
-<label class="field"><span class="label">Název k hledání</span><input type="text" name="name" value="{{.Form.Name}}" required></label>
+<label class="field"><span class="label">Název k hledání <span class="req" aria-hidden="true">*</span></span><input type="text" name="name" value="{{.Form.Name}}" required></label>
 <label class="field"><span class="label">Druh</span><select name="kind"><option value="film"{{if eq .Form.Kind "film"}} selected{{end}}>Film</option><option value="series"{{if eq .Form.Kind "series"}} selected{{end}}>Seriál</option></select></label>
 </div>
 <div class="row2">
-<label class="field"><span class="label">Název v katalogu (prázdné = stejný)</span><input type="text" name="title" value="{{.Form.Title}}"></label>
+<label class="field"><span class="label">Název v katalogu</span><input type="text" name="title" value="{{.Form.Title}}"><span class="hint">Prázdné = stejný jako název k hledání.</span></label>
 <label class="field"><span class="label">Kde hledat</span><select name="source"><option value=""{{if eq .Form.Source ""}} selected{{end}}>DAFilms, pak přehraj.to</option><option value="dafilms"{{if eq .Form.Source "dafilms"}} selected{{end}}>Jen DAFilms</option><option value="prehraj"{{if eq .Form.Source "prehraj"}} selected{{end}}>Jen přehraj.to</option></select></label>
 </div>
 <div class="row2">
@@ -21,22 +21,22 @@
 </div>
 <div class="row2">
 <label class="field"><span class="label">Štítky (čárkou)</span><input type="text" name="tags" value="{{.Form.Tags}}"></label>
-<label class="field"><span class="label">Jazyk zvuku (prázdné = cs, „-“ = žádný)</span><input type="text" name="lang" value="{{.Form.Lang}}"></label>
+<label class="field"><span class="label">Jazyk zvuku</span><input type="text" name="lang" value="{{.Form.Lang}}"><span class="hint">Prázdné = cs, „-“ = žádný.</span></label>
 </div>
 <div class="row2">
 <label class="field"><span class="label">Rok</span><input type="text" inputmode="numeric" name="year" value="{{.Form.Year}}"></label>
 <label class="field"><span class="label">Nejmenší věk</span><input type="text" inputmode="numeric" name="age" value="{{.Form.Age}}"></label>
 </div>
 <div class="row2">
-<label class="field"><span class="label">Seriál: počty dílů řad (např. 26,26; prázdné = zjistit)</span><input type="text" name="eps" value="{{.Form.Eps}}"></label>
-<label class="field"><span class="label">Film: nejmenší délka záznamu v minutách (prázdné = 40)</span><input type="text" inputmode="numeric" name="min_min" value="{{.Form.MinMin}}"></label>
+<label class="field"><span class="label">Seriál: počty dílů řad</span><input type="text" name="eps" value="{{.Form.Eps}}"><span class="hint">Např. 26,26; prázdné = zjistit.</span></label>
+<label class="field"><span class="label">Film: nejmenší délka záznamu (min)</span><input type="text" inputmode="numeric" name="min_min" value="{{.Form.MinMin}}"><span class="hint">Prázdné = 40.</span></label>
 </div>
-<label class="field"><span class="label">Kolekce (jedna dlaždice pro víc titulů, např. „Hajao Mijazaki“)</span><input type="text" name="collection" value="{{.Form.Collection}}"></label>
+<label class="field"><span class="label">Kolekce</span><input type="text" name="collection" value="{{.Form.Collection}}"><span class="hint">Jedna dlaždice pro víc titulů, např. „Hajao Mijazaki“.</span></label>
 <label class="field"><span class="label">Popis</span><textarea name="desc" rows="2">{{.Form.Desc}}</textarea></label>
 <label class="check"><input type="checkbox" name="dub"{{if .Form.Dub}} checked{{end}}> Upřednostnit a označit jako dabing</label>
 <label class="check"><input type="checkbox" name="queue" checked> Hned zařadit do zpracování</label>
 <ul class="hint"><li>U filmů zadej rok a nejmenší délku, jinak se může spárovat krátký film stejného jména.</li><li>Seriál vznikne, jen když se najde víc dílů.</li></ul>
-<div class="actions"><button class="btn primary" type="submit">Uložit</button>{{if .Editing}}<a class="btn" href="/admin/importer">Zrušit</a><a class="btn danger" href="/admin/importer/delete?key={{.Form.OldKey}}">Odebrat ze seznamu</a>{{end}}</div>
+<div class="actions"><button class="btn primary" type="submit">Uložit</button>{{if .Editing}}<a class="btn" href="/admin/importer">Zrušit</a><a class="btn danger push" href="/admin/importer/delete?key={{.Form.OldKey}}">Odebrat ze seznamu</a>{{end}}</div>
 </form>
 
 <h2>Seznam jako YAML</h2>

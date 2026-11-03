@@ -3,5 +3,5 @@ package web
 
 import "embed"
 
-//go:embed diag.html favicon.svg css js diag
+//go:embed diag.html favicon.svg manifest.webmanifest sw.js css js icons diag
 var FS embed.FS

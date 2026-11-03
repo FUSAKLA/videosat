@@ -108,6 +108,10 @@ func (s *StoreSink) Fill(ctx context.Context, have model.Title, found titles.Tit
 			}
 		}
 	}
+	if !hasText(have.OriginalName) && found.OriginalName != "" {
+		in.OriginalName, changed = &found.OriginalName, true
+		added = append(added, "original name")
+	}
 	if !hasText(have.Description) && found.Description != "" {
 		in.Description, changed = &found.Description, true
 		added = append(added, "description")
@@ -232,6 +236,14 @@ func (s *StoreSink) MediaWidths(ctx context.Context) (map[string]int, error) {
 		out[m.File] = m.Width
 	}
 	return out, nil
+}
+
+// SetTMDB remembers the title's page on TMDB and its score.
+func (s *StoreSink) SetTMDB(ctx context.Context, id int64, tmdbID, percent int) error {
+	if err := s.Store.SetTMDB(ctx, id, tmdbID, percent); err != nil {
+		return err
+	}
+	return s.reload(ctx)
 }
 
 // SetTitleImages replaces the poster and/or the preview of a title (an empty name leaves it as it is).

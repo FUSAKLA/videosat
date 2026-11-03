@@ -2,6 +2,7 @@ package pages
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"slices"
@@ -15,13 +16,14 @@ import (
 )
 
 type titleRow struct {
-	ID     int64
-	Name   string
-	Type   string
-	Tags   []string
-	Colls  []string // the collections of the title (without the automatic ones)
-	Info   string
-	Poster string
+	ID      int64
+	Name    string
+	Type    string
+	Tags    []string
+	Colls   []string // the collections of the title (without the automatic ones)
+	Info    string
+	Poster  string
+	Missing string // what the title lacks ("plakát, preview"), empty when complete
 }
 
 type titlesPageData struct {
@@ -50,9 +52,52 @@ func (p *Pages) titlesList(w http.ResponseWriter, r *http.Request, sid string) {
 		if it.PosterFile != nil {
 			row.Poster = "/media/" + *it.PosterFile
 		}
+		row.Missing = strings.Join(missingParts(it), ", ")
 		d.Rows = append(d.Rows, row)
 	}
 	p.render(w, http.StatusOK, "admin_titles.html", d)
+}
+
+// missingParts lists what a title lacks: the images, the runtime and link of a film, the episodes of a series. A GIF preview is not
+// expected from DAFilms (there is no recording to make it from).
+func missingParts(it *catalog.Item) []string {
+	var out []string
+	if it.PosterFile == nil {
+		out = append(out, "plakát")
+	}
+	if it.Type != model.TypeSeries {
+		if it.PreviewFile == nil && it.Source != "dafilms" {
+			out = append(out, "preview")
+		}
+		if it.RuntimeMin == nil {
+			out = append(out, "délka")
+		}
+		if it.PlayURL == nil {
+			out = append(out, "odkaz")
+		}
+		return out
+	}
+	if it.EpisodeCount == 0 {
+		return append(out, "díly")
+	}
+	noPoster, noPreview := 0, 0
+	for _, se := range it.Seasons {
+		for _, e := range se.Episodes {
+			if e.PosterFile == nil {
+				noPoster++
+			}
+			if e.PreviewFile == nil && model.SourceOf(e.URL) != "dafilms" {
+				noPreview++
+			}
+		}
+	}
+	if noPoster > 0 {
+		out = append(out, fmt.Sprintf("plakáty dílů (%d)", noPoster))
+	}
+	if noPreview > 0 {
+		out = append(out, fmt.Sprintf("preview dílů (%d)", noPreview))
+	}
+	return out
 }
 
 // titleForm carries the title form values as text (so that on an error exactly what the user typed is shown).
@@ -475,5 +520,25 @@ func (p *Pages) titleDelete(w http.ResponseWriter, r *http.Request, sid string) 
 	}
 	if p.reloadOrFail(w, r, sid) {
 		redirectOK(w, r, "/admin/titles", "Smazáno")
+	}
+}
+
+// titlesDelete deletes the ticked titles of the list (the bulk page asked first).
+func (p *Pages) titlesDelete(w http.ResponseWriter, r *http.Request, sid string) {
+	n := 0
+	for _, v := range r.PostForm["title"] {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			continue
+		}
+		if err := p.Store.DeleteTitle(r.Context(), id); err != nil && !errors.Is(err, db.ErrNotFound) {
+			p.serverError(w, r, sid, err)
+			return
+		} else if err == nil {
+			n++
+		}
+	}
+	if p.reloadOrFail(w, r, sid) {
+		redirectOK(w, r, "/admin/titles", "Smazáno titulů: "+itoa(int64(n)))
 	}
 }
