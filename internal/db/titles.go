@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"katalog/internal/model"
+	"videosat/internal/model"
 )
 
 type execer interface {
@@ -74,6 +74,9 @@ func (s *Store) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 
 // findURL looks for a URL across titles and episodes.
 func findURL(ctx context.Context, q execer, u string, exceptTitle, exceptEpisode int64) (*Existing, error) {
+	if u == "" { // an episode without a source is not a duplicate of another one
+		return nil, nil
+	}
 	var ex Existing
 	err := q.QueryRowContext(ctx, `SELECT id, type, name, id FROM titles WHERE url = ? AND id <> ?`, u, exceptTitle).
 		Scan(&ex.ID, &ex.Type, &ex.Name, &ex.TitleID)
@@ -152,100 +155,138 @@ func titleArgs(in *model.TitleInput) []any {
 	}
 	return []any{in.Type, in.Name, nstr(in.OriginalName), nstr(in.Description), nint(in.Year), nint(in.AgeMin),
 		nstr(in.AudioLang), in.IsDubbed, strings.Join(in.SubtitleLangs, ","), nstr(in.URL), source,
-		nint(in.RuntimeMin), nint(in.CsfdPercent), nstr(in.CsfdURL), nstr(in.PosterFile), nstr(in.PreviewFile), nstr(in.Director), in.Pinned}
+		nint(in.RuntimeMin), nint(in.Resolution), nint(in.CsfdPercent), nstr(in.CsfdURL), nstr(in.PosterFile), nstr(in.PreviewFile), nstr(in.Director), nstr(in.Country), in.Pinned, in.Locked}
 }
 
 // CreateTitle creates a title (for a series with nested seasons and episodes) atomically.
 func (s *Store) CreateTitle(ctx context.Context, in model.TitleInput) (int64, error) {
-	in.Normalize()
-	fe := in.Validate()
 	var id int64
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		if err := checkMedia(ctx, tx, fe, "poster_file", in.PosterFile, model.KindPoster); err != nil {
-			return err
-		}
-		if err := checkMedia(ctx, tx, fe, "preview_file", in.PreviewFile, model.KindPreview); err != nil {
-			return err
-		}
-		if err := fe.Err(); err != nil {
-			return err
-		}
-		if in.URL != nil {
-			if ex, err := findURL(ctx, tx, *in.URL, 0, 0); err != nil {
-				return err
-			} else if ex != nil {
-				return dupError(ex)
-			}
-		}
-		ts := now()
-		args := append(titleArgs(&in), ts, ts)
-		res, err := tx.ExecContext(ctx, `INSERT INTO titles(type, name, original_name, description, year, age_min,
-			audio_lang, is_dubbed, subtitle_langs, url, source, runtime_min, csfd_percent, csfd_url, poster_file,
-			preview_file, director, pinned, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
-		if err != nil {
-			return err
-		}
-		if id, err = res.LastInsertId(); err != nil {
-			return err
-		}
-		if err := setTags(ctx, tx, id, in.Tags); err != nil {
-			return err
-		}
-		if err := setCollections(ctx, tx, id, in.Collections); err != nil {
-			return err
-		}
-		for _, si := range in.Seasons {
-			if _, err := insertSeason(ctx, tx, id, si); err != nil {
-				return err
-			}
-		}
-		return nil
+	err := s.inTx(ctx, func(tx *sql.Tx) (err error) {
+		id, err = createTitle(ctx, tx, in)
+		return err
 	})
 	return id, err
 }
 
+func createTitle(ctx context.Context, tx *sql.Tx, in model.TitleInput) (int64, error) {
+	in.Normalize()
+	fe := in.Validate()
+	if err := checkMedia(ctx, tx, fe, "poster_file", in.PosterFile, model.KindPoster); err != nil {
+		return 0, err
+	}
+	if err := checkMedia(ctx, tx, fe, "preview_file", in.PreviewFile, model.KindPreview); err != nil {
+		return 0, err
+	}
+	if err := fe.Err(); err != nil {
+		return 0, err
+	}
+	if in.URL != nil {
+		if ex, err := findURL(ctx, tx, *in.URL, 0, 0); err != nil {
+			return 0, err
+		} else if ex != nil {
+			return 0, dupError(ex)
+		}
+	}
+	ts := now()
+	args := append(titleArgs(&in), ts, ts)
+	res, err := tx.ExecContext(ctx, `INSERT INTO titles(type, name, original_name, description, year, age_min,
+		audio_lang, is_dubbed, subtitle_langs, url, source, runtime_min, resolution, csfd_percent, csfd_url, poster_file,
+		preview_file, director, country, pinned, locked, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if err := setTags(ctx, tx, id, in.Tags); err != nil {
+		return 0, err
+	}
+	if err := setCollections(ctx, tx, id, in.Collections); err != nil {
+		return 0, err
+	}
+	for _, si := range in.Seasons {
+		if _, err := insertSeason(ctx, tx, id, si); err != nil {
+			return 0, err
+		}
+	}
+	return id, nil
+}
+
 // UpdateTitle stores the full (already merged) input. The type does not change.
 func (s *Store) UpdateTitle(ctx context.Context, id int64, in model.TitleInput) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error { return updateTitle(ctx, tx, id, in) })
+}
+
+// ModifyTitle changes a title in one transaction: change gets the title as it is stored now and its input to edit, and returns
+// whether it changed anything. Unlike a read followed by UpdateTitle, nothing that changed in between is written back
+// (the importer and the owner may change the same title at the same time).
+func (s *Store) ModifyTitle(ctx context.Context, id int64, change func(cur model.Title, in *model.TitleInput) bool) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		cur, err := getTitle(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		in := cur.Input()
+		if !change(*cur, &in) {
+			return nil
+		}
+		return updateTitle(ctx, tx, id, in)
+	})
+}
+
+func updateTitle(ctx context.Context, tx *sql.Tx, id int64, in model.TitleInput) error {
 	in.Normalize()
 	in.Seasons = nil
 	fe := in.Validate()
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		var typ string
-		if err := tx.QueryRowContext(ctx, `SELECT type FROM titles WHERE id = ?`, id).Scan(&typ); errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		} else if err != nil {
+	var typ string
+	var oldURL sql.NullString
+	var oldResolution sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT type, url, resolution FROM titles WHERE id = ?`, id).Scan(&typ, &oldURL, &oldResolution); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	if typ != in.Type {
+		fe["type"] = "typ se po vytvoření nemění"
+	}
+	if err := checkMedia(ctx, tx, fe, "poster_file", in.PosterFile, model.KindPoster); err != nil {
+		return err
+	}
+	if err := checkMedia(ctx, tx, fe, "preview_file", in.PreviewFile, model.KindPreview); err != nil {
+		return err
+	}
+	if err := fe.Err(); err != nil {
+		return err
+	}
+	if in.URL != nil {
+		if ex, err := findURL(ctx, tx, *in.URL, id, 0); err != nil {
+			return err
+		} else if ex != nil {
+			return dupError(ex)
+		}
+	}
+	if oldURL.Valid && in.URL != nil && *in.URL != oldURL.String && sameInt(in.Resolution, fromInt(oldResolution)) {
+		in.Resolution = nil // another recording: what is known of the old one is not its resolution
+	}
+	args := append(titleArgs(&in), now(), id)
+	if _, err := tx.ExecContext(ctx, `UPDATE titles SET type=?, name=?, original_name=?, description=?, year=?,
+		age_min=?, audio_lang=?, is_dubbed=?, subtitle_langs=?, url=?, source=?, runtime_min=?, resolution=?, csfd_percent=?,
+		csfd_url=?, poster_file=?, preview_file=?, director=?, country=?, pinned=?, locked=?, updated_at=? WHERE id=?`, args...); err != nil {
+		return err
+	}
+	if err := setTags(ctx, tx, id, in.Tags); err != nil {
+		return err
+	}
+	if err := setCollections(ctx, tx, id, in.Collections); err != nil {
+		return err
+	}
+	if oldURL.Valid && in.URL != nil && *in.URL != oldURL.String {
+		if err := relinkedVideo(ctx, tx, id, 0); err != nil {
 			return err
 		}
-		if typ != in.Type {
-			fe["type"] = "typ se po vytvoření nemění"
-		}
-		if err := checkMedia(ctx, tx, fe, "poster_file", in.PosterFile, model.KindPoster); err != nil {
-			return err
-		}
-		if err := checkMedia(ctx, tx, fe, "preview_file", in.PreviewFile, model.KindPreview); err != nil {
-			return err
-		}
-		if err := fe.Err(); err != nil {
-			return err
-		}
-		if in.URL != nil {
-			if ex, err := findURL(ctx, tx, *in.URL, id, 0); err != nil {
-				return err
-			} else if ex != nil {
-				return dupError(ex)
-			}
-		}
-		args := append(titleArgs(&in), now(), id)
-		if _, err := tx.ExecContext(ctx, `UPDATE titles SET type=?, name=?, original_name=?, description=?, year=?,
-			age_min=?, audio_lang=?, is_dubbed=?, subtitle_langs=?, url=?, source=?, runtime_min=?, csfd_percent=?,
-			csfd_url=?, poster_file=?, preview_file=?, director=?, pinned=?, updated_at=? WHERE id=?`, args...); err != nil {
-			return err
-		}
-		if err := setTags(ctx, tx, id, in.Tags); err != nil {
-			return err
-		}
-		return setCollections(ctx, tx, id, in.Collections)
-	})
+	}
+	return syncDownloads(ctx, tx, id)
 }
 
 func (s *Store) DeleteTitle(ctx context.Context, id int64) error {
@@ -265,7 +306,11 @@ func (s *Store) deleteByID(ctx context.Context, q string, id int64) error {
 
 // GetTitle returns one title with seasons, episodes and tags.
 func (s *Store) GetTitle(ctx context.Context, id int64) (*model.Title, error) {
-	all, err := s.load(ctx, id)
+	return getTitle(ctx, s.db, id)
+}
+
+func getTitle(ctx context.Context, q execer, id int64) (*model.Title, error) {
+	all, err := load(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}
@@ -276,16 +321,18 @@ func (s *Store) GetTitle(ctx context.Context, id int64) (*model.Title, error) {
 }
 
 // LoadAll loads the whole catalog (the basis of the in-memory snapshot).
-func (s *Store) LoadAll(ctx context.Context) ([]model.Title, error) { return s.load(ctx, 0) }
+func (s *Store) LoadAll(ctx context.Context) ([]model.Title, error) { return load(ctx, s.db, 0) }
 
-func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
+// load reads the titles (all, or the one with onlyID) through q: the database, or a transaction that is open (the store has a single
+// connection, so a read inside a transaction must go through it).
+func load(ctx context.Context, q execer, onlyID int64) ([]model.Title, error) {
 	where, args := "", []any(nil)
 	if onlyID != 0 {
 		where, args = " WHERE id = ?", []any{onlyID}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, type, name, original_name, description, year, age_min, audio_lang,
-		is_dubbed, subtitle_langs, url, source, runtime_min, csfd_percent, csfd_url, poster_file, preview_file,
-		director, pinned, last_episode_id, play_count, tmdb_id, tmdb_percent, created_at, updated_at FROM titles`+where+` ORDER BY id`, args...)
+	rows, err := q.QueryContext(ctx, `SELECT id, type, name, original_name, description, year, age_min, audio_lang,
+		is_dubbed, subtitle_langs, url, source, runtime_min, resolution, csfd_percent, csfd_url, poster_file, preview_file,
+		director, country, pinned, seen, locked, last_episode_id, play_count, tmdb_id, tmdb_percent, created_at, updated_at FROM titles`+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -294,17 +341,19 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 	byID := map[int64]int{}
 	for rows.Next() {
 		var t model.Title
-		var orig, desc, lang, subs, u, csfdURL, poster, preview, director sql.NullString
-		var year, age, runtime, csfd, lastEp, tmdbID, tmdbPct sql.NullInt64
+		var orig, desc, lang, subs, u, csfdURL, poster, preview, director, country sql.NullString
+		var year, age, runtime, resolution, csfd, lastEp, tmdbID, tmdbPct sql.NullInt64
 		var created, updated string
 		if err := rows.Scan(&t.ID, &t.Type, &t.Name, &orig, &desc, &year, &age, &lang, &t.IsDubbed, &subs, &u,
-			&t.Source, &runtime, &csfd, &csfdURL, &poster, &preview, &director, &t.Pinned, &lastEp, &t.PlayCount, &tmdbID, &tmdbPct, &created, &updated); err != nil {
+			&t.Source, &runtime, &resolution, &csfd, &csfdURL, &poster, &preview, &director, &country, &t.Pinned, &t.Seen, &t.Locked, &lastEp, &t.PlayCount, &tmdbID, &tmdbPct, &created, &updated); err != nil {
 			return nil, err
 		}
 		t.OriginalName, t.Description, t.AudioLang, t.URL = fromStr(orig), fromStr(desc), fromStr(lang), fromStr(u)
 		t.CsfdURL, t.PosterFile, t.PreviewFile = fromStr(csfdURL), fromStr(poster), fromStr(preview)
 		t.Director = fromStr(director)
+		t.Country = fromStr(country)
 		t.Year, t.AgeMin, t.RuntimeMin, t.CsfdPercent = fromInt(year), fromInt(age), fromInt(runtime), fromInt(csfd)
+		t.Resolution = fromInt(resolution)
 		t.TmdbID, t.TmdbPercent = fromInt(tmdbID), fromInt(tmdbPct)
 		t.SubtitleLangs = splitLangs(subs)
 		if lastEp.Valid {
@@ -326,7 +375,7 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 	if onlyID != 0 {
 		filter = " AND x.title_id = ?"
 	}
-	trows, err := s.db.QueryContext(ctx, `SELECT x.title_id, t.name FROM title_tags x JOIN tags t ON t.id = x.tag_id
+	trows, err := q.QueryContext(ctx, `SELECT x.title_id, t.name FROM title_tags x JOIN tags t ON t.id = x.tag_id
 		WHERE 1=1`+filter+` ORDER BY t.name`, args...)
 	if err != nil {
 		return nil, err
@@ -347,7 +396,7 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 	}
 	trows.Close()
 
-	crows, err := s.db.QueryContext(ctx, `SELECT title_id, name FROM title_collections x WHERE 1=1`+filter+` ORDER BY name COLLATE NOCASE`, args...)
+	crows, err := q.QueryContext(ctx, `SELECT title_id, name FROM title_collections x WHERE 1=1`+filter+` ORDER BY name COLLATE NOCASE`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +420,7 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 	if onlyID != 0 {
 		filter = " WHERE s.title_id = ?"
 	}
-	srows, err := s.db.QueryContext(ctx, `SELECT s.id, s.title_id, s.number, s.name FROM seasons s`+filter+
+	srows, err := q.QueryContext(ctx, `SELECT s.id, s.title_id, s.number, s.name FROM seasons s`+filter+
 		` ORDER BY s.title_id, s.number`, args...)
 	if err != nil {
 		return nil, err
@@ -399,7 +448,7 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 	}
 	srows.Close()
 
-	erows, err := s.db.QueryContext(ctx, `SELECT e.id, e.season_id, e.number, e.name, e.url, e.runtime_min, e.poster_file, e.preview_file FROM episodes e
+	erows, err := q.QueryContext(ctx, `SELECT e.id, e.season_id, e.number, e.name, e.url, e.runtime_min, e.resolution, e.poster_file, e.preview_file FROM episodes e
 		JOIN seasons s ON s.id = e.season_id`+filter+
 		` ORDER BY e.season_id, e.number`, args...)
 	if err != nil {
@@ -410,11 +459,12 @@ func (s *Store) load(ctx context.Context, onlyID int64) ([]model.Title, error) {
 		var ep model.Episode
 		var sid int64
 		var name, poster, preview sql.NullString
-		var runtime sql.NullInt64
-		if err := erows.Scan(&ep.ID, &sid, &ep.Number, &name, &ep.URL, &runtime, &poster, &preview); err != nil {
+		var runtime, resolution sql.NullInt64
+		if err := erows.Scan(&ep.ID, &sid, &ep.Number, &name, &ep.URL, &runtime, &resolution, &poster, &preview); err != nil {
 			return nil, err
 		}
-		ep.Name, ep.RuntimeMin = fromStr(name), fromInt(runtime)
+		ep.URL = episodeURL(ep.URL)
+		ep.Name, ep.RuntimeMin, ep.Resolution = fromStr(name), fromInt(runtime), fromInt(resolution)
 		ep.PosterFile, ep.PreviewFile = fromStr(poster), fromStr(preview)
 		if idx, ok := seasonIdx[sid]; ok {
 			se := &titles[idx[0]].Seasons[idx[1]]
@@ -456,7 +506,23 @@ func (s *Store) SetTMDB(ctx context.Context, id int64, tmdbID, percent int) erro
 	if percent > 0 {
 		pct = percent
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE titles SET tmdb_id = ?, tmdb_percent = ? WHERE id = ?`, tmdbID, pct, id)
+	var tid any // 0 removes the link
+	if tmdbID > 0 {
+		tid = tmdbID
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE titles SET tmdb_id = ?, tmdb_percent = ? WHERE id = ?`, tid, pct, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetLocked locks a title against the importer or unlocks it (the rest of the title stays as it is).
+func (s *Store) SetLocked(ctx context.Context, id int64, locked bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE titles SET locked = ? WHERE id = ?`, locked, id)
 	if err != nil {
 		return err
 	}
@@ -475,4 +541,30 @@ func (s *Store) SetPinned(ctx context.Context, id int64, pinned bool) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetImportSpec remembers the description of the import the title came from (see migration 0017); "" forgets it.
+func (s *Store) SetImportSpec(ctx context.Context, id int64, spec string) error {
+	var v any
+	if spec != "" {
+		v = spec
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE titles SET import_spec = ? WHERE id = ?`, v, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ImportSpec returns the description of the import the title came from ("" when there is none).
+func (s *Store) ImportSpec(ctx context.Context, id int64) (string, error) {
+	var spec sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT import_spec FROM titles WHERE id = ?`, id).Scan(&spec)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return spec.String, err
 }

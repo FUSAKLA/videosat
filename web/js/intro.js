@@ -1,0 +1,18 @@
+// The details of a series (tags, links, description) on a phone: folded by default, a button opens them. The state is kept for the tab.
+(function () {
+  'use strict';
+  var intro = document.getElementById('intro'), btn = intro && intro.querySelector('.intro-toggle');
+  if (!btn) return;
+  var KEY = 'videosat.intro';
+  function set(open) {
+    intro.classList.toggle('collapsed', !open);
+    btn.textContent = open ? 'Podrobnosti ▴' : 'Podrobnosti ▾';
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    try { if (open) window.sessionStorage.setItem(KEY, '1'); else window.sessionStorage.removeItem(KEY); } catch (e) { /* no storage */ }
+    window.dispatchEvent(new Event('resize')); // the description measures whether it needs the button "Více"
+  }
+  btn.addEventListener('click', function () { set(intro.classList.contains('collapsed')); });
+  var was = false;
+  try { was = window.sessionStorage.getItem(KEY) === '1'; } catch (e) { /* no storage */ }
+  if (was) set(true);
+})();

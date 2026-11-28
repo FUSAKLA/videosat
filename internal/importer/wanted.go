@@ -2,13 +2,14 @@ package importer
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
-	"katalog/internal/db"
-	"katalog/internal/importer/prehraj"
+	"videosat/internal/db"
+	"videosat/internal/importer/prehraj"
 )
 
 // Source says where to look for a wanted title.
@@ -22,6 +23,20 @@ const (
 type Wanted struct {
 	prehraj.Want `yaml:",inline"`
 	Source       string `json:"source,omitempty" yaml:"source,omitempty"` // auto (default) | dafilms | prehraj
+	// Replace makes the import a reimport of the title TitleID: what it finds replaces the links and the images of the recordings
+	// instead of only completing what is missing. Set by the importer, never stored with the title.
+	Replace bool  `json:"replace,omitempty" yaml:"-"`
+	TitleID int64 `json:"title_id,omitempty" yaml:"-"`
+}
+
+// spec is the description kept with the title (see SpecStore): what to search for, without what belongs to one run.
+func (w Wanted) spec() string {
+	w.Replace, w.TitleID, w.Accepted = false, 0, nil
+	b, err := json.Marshal(w)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // Key identifies the entry in the state file.

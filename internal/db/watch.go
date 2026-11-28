@@ -1,6 +1,10 @@
 package db
 
-import "context"
+import (
+	"context"
+	"database/sql"
+	"strings"
+)
 
 // MarkWatched remembers that an episode was watched to the end (it counts for the progress of its series).
 func (s *Store) MarkWatched(ctx context.Context, titleID, episodeID int64) error {
@@ -72,7 +76,7 @@ func (s *Store) WatchProgress(ctx context.Context) (map[int64]int, error) {
 	if len(score) == 0 {
 		return out, nil
 	}
-	rows, err = s.db.QueryContext(ctx, `SELECT se.title_id, COUNT(*) FROM episodes e JOIN seasons se ON se.id = e.season_id GROUP BY se.title_id`)
+	rows, err = s.db.QueryContext(ctx, `SELECT se.title_id, COUNT(*) FROM episodes e JOIN seasons se ON se.id = e.season_id WHERE e.url NOT LIKE 'missing:%' GROUP BY se.title_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -102,4 +106,61 @@ func clampPercent(p int) int {
 		return 99
 	}
 	return p
+}
+
+// ResetProgress forgets how far the viewer is in the titles: the remembered positions, the watched episodes and the episode played last
+// (the series then continues from its first episode). The number of plays stays. It returns how many titles it touched.
+func (s *Store) ResetProgress(ctx context.Context, ids ...int64) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	n := 0
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM play_position WHERE title_id IN (`+marks+`)`, args...); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watched_episodes WHERE title_id IN (`+marks+`)`, args...); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE titles SET last_episode_id = NULL WHERE id IN (`+marks+`)`, args...)
+		if err != nil {
+			return err
+		}
+		c, _ := res.RowsAffected()
+		n = int(c)
+		return nil
+	})
+	return n, err
+}
+
+// SeriesWatched tells whether every episode of the series was watched to the end (a series without episodes is not).
+func (s *Store) SeriesWatched(ctx context.Context, titleID int64) (bool, error) {
+	var total, seen int
+	err := s.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM episodes e JOIN seasons se ON se.id = e.season_id WHERE se.title_id = ? AND e.url NOT LIKE 'missing:%'),
+		(SELECT COUNT(*) FROM watched_episodes WHERE title_id = ?)`, titleID, titleID).Scan(&total, &seen)
+	return total > 0 && seen >= total, err
+}
+
+// SetSeen marks the titles as seen (or not). The progress of a started title is a different thing and stays as it is.
+func (s *Store) SetSeen(ctx context.Context, seen bool, ids ...int64) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := []any{seen}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE titles SET seen = ? WHERE id IN (`+marks+`)`, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }

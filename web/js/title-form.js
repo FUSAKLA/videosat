@@ -46,10 +46,13 @@
 
   [].forEach.call(document.querySelectorAll('[data-more]'), function (b) {
     var n = b.querySelector('[data-n]'), lib0 = document.getElementById(b.getAttribute('data-more'));
-    if (n && lib0) n.textContent = lib0.children.length;
-    if (lib0 && !lib0.children.length) b.hidden = true;
+    // the library is a <template> in the hidden box, put in when the box is first opened (hundreds of pictures are not in the page otherwise)
+    var lib0tpl = lib0 && lib0.querySelector('template'), count = lib0tpl ? lib0tpl.content.children.length : (lib0 ? lib0.children.length : 0);
+    if (n && lib0) n.textContent = count;
+    if (lib0 && !count) b.hidden = true;
     b.addEventListener('click', function () {
-      var lib = document.getElementById(b.getAttribute('data-more')), open = lib.hidden;
+      var lib = document.getElementById(b.getAttribute('data-more')), open = lib.hidden, tpl = lib.querySelector('template');
+      if (tpl) { lib.appendChild(tpl.content); tpl.remove(); }
       lib.hidden = !open; b.setAttribute('aria-expanded', open);
     });
   });

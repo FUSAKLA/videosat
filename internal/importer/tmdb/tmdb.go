@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"katalog/internal/model"
+	"videosat/internal/model"
 )
 
 const defaultBase = "https://api.themoviedb.org/3"

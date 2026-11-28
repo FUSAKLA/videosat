@@ -1,6 +1,8 @@
 package pages
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,26 +15,47 @@ import (
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
 
-	"katalog/internal/catalog"
-	"katalog/internal/db"
-	"katalog/internal/importer/prehraj"
-	"katalog/internal/model"
+	"videosat/internal/catalog"
+	"videosat/internal/db"
+	"videosat/internal/importer/prehraj"
+	"videosat/internal/model"
+	"videosat/internal/videodl"
 )
 
 // state is the catalog state in the URL: type, dur, tag (repeatable), lang, page.
 type state struct {
-	Type, Dur, Lang, Q, View string
-	Collection               string // only the titles of this collection
-	Tags                     []string
-	Page                     int
+	Dur, Lang, Q, View string
+	Unseen             bool     // only what was not seen yet
+	Types              []string // the kinds that are on (film, series, video, collection): any of them
+	Collection         string   // only the titles of this collection
+	Tags               []string
+	Page               int
+}
+
+// kinds are the types of the titles that are on (the filter of collections is not a type of a title).
+func (s state) kinds() []string {
+	return slices.DeleteFunc(slices.Clone(s.Types), func(t string) bool { return t == typeCollection })
+}
+
+func (s state) hasType(t string) bool { return slices.Contains(s.Types, t) }
+
+// withType turns the type on or off.
+func (s state) withType(t string) []string {
+	if slices.Contains(s.Types, t) {
+		return slices.DeleteFunc(slices.Clone(s.Types), func(x string) bool { return x == t })
+	}
+	return append(slices.Clone(s.Types), t)
 }
 
 func parseState(v url.Values) state {
-	st := state{Type: v.Get("type"), Dur: v.Get("dur"), Lang: v.Get("lang"), Q: cleanQuery(v.Get("q")), Collection: cleanQuery(v.Get("collection")), View: parseView(v.Get("view")), Page: 1}
-	switch st.Type {
-	case model.TypeFilm, model.TypeSeries, model.TypeVideo:
-	default:
-		st.Type = ""
+	st := state{Dur: v.Get("dur"), Lang: v.Get("lang"), Q: cleanQuery(v.Get("q")), Collection: cleanQuery(v.Get("collection")), View: parseView(v.Get("view")), Unseen: v.Get("unseen") == "1", Page: 1}
+	for _, t := range v["type"] {
+		switch t {
+		case model.TypeFilm, model.TypeSeries, model.TypeVideo, typeCollection:
+			if !slices.Contains(st.Types, t) {
+				st.Types = append(st.Types, t)
+			}
+		}
 	}
 	if _, ok := model.ParseBand(st.Dur); !ok {
 		st.Dur = ""
@@ -47,6 +70,9 @@ func parseState(v url.Values) state {
 	}
 	return st
 }
+
+// typeCollection is the filter that shows only the collections (it is not a type of a title).
+const typeCollection = "collection"
 
 const viewList = "list"
 
@@ -76,6 +102,7 @@ func cleanQuery(q string) string {
 
 func (s state) with(change func(*state)) state {
 	s.Tags = slices.Clone(s.Tags)
+	s.Types = slices.Clone(s.Types)
 	change(&s)
 	return s
 }
@@ -83,8 +110,11 @@ func (s state) with(change func(*state)) state {
 // values builds the query without empty values; page 1 is omitted.
 func (s state) values(withPage bool) url.Values {
 	v := url.Values{}
-	if s.Type != "" {
-		v.Set("type", s.Type)
+	for _, t := range s.Types {
+		v.Add("type", t)
+	}
+	if s.Unseen {
+		v.Set("unseen", "1")
 	}
 	if s.Dur != "" {
 		v.Set("dur", s.Dur)
@@ -111,11 +141,11 @@ func (s state) values(withPage bool) url.Values {
 }
 
 func (s state) query() catalog.Query {
-	return catalog.Query{Type: s.Type, Dur: s.Dur, Lang: s.Lang, Tags: s.Tags, Q: s.Q, Collection: s.Collection, Sort: "-played", PinnedFirst: true}
+	return catalog.Query{Types: s.kinds(), Unseen: s.Unseen, Dur: s.Dur, Lang: s.Lang, Tags: s.Tags, Q: s.Q, Collection: s.Collection, Sort: "-played", PinnedFirst: true}
 }
 
 func (s state) filtered() bool {
-	return s.Type != "" || s.Dur != "" || s.Lang != "" || s.Q != "" || s.Collection != "" || len(s.Tags) > 0
+	return len(s.Types) > 0 || s.Unseen || s.Dur != "" || s.Lang != "" || s.Q != "" || s.Collection != "" || len(s.Tags) > 0
 }
 
 func (s state) href() string { return catalogHref(s.values(true)) }
@@ -145,6 +175,7 @@ type tileView struct {
 	GridMeta                      string
 	Badge                         *Badge
 	Pinned                        bool
+	Seen                          bool   // seen already: the mark on the picture
 	Type, Range, Lang             string // the columns of the list view: kind, size (length, seasons, items) and language
 	Watch                         int    // how far the viewer is, in percent (0 = not started or finished): the thin bar under the image
 	Stack                         bool   // a collection: drawn as a pile
@@ -166,6 +197,9 @@ type catalogPageData struct {
 	TagChips    []Btn
 	MoreTags    Btn
 	HasMoreTags bool
+	Fuzzy       bool // nothing matched exactly: the tiles are the titles that are like the typed text
+	Active      int  // how many filters (type, tags, language, duration) are on
+	Found, Of   int  // the tiles shown and the tiles of the whole catalog
 	Durs        []Btn
 	Reset       Btn
 	List        bool
@@ -178,10 +212,11 @@ type catalogPageData struct {
 }
 
 var (
-	durOptions = [][2]string{{"short", "do 30 min"}, {"long", "nad 30 min"}}
+	durOptions  = [][2]string{{"short", "do 30 min"}, {"long", "nad 30 min"}} // the duration filter is still understood in the address
+	typeOptions = [][2]string{{model.TypeSeries, "seriály"}, {model.TypeFilm, "filmy"}, {typeCollection, "kolekce"}}
 )
 
-// toggled returns the new filter value: choosing the same value again cancels the filter (a chip with ✕).
+// toggled returns the new filter value: choosing the same value again cancels the filter (a chip with ×).
 func toggled(current, value string) string {
 	if current == value {
 		return ""
@@ -194,14 +229,43 @@ func (p *Pages) catalogPage(w http.ResponseWriter, r *http.Request) {
 	firstPage := st.Page == 1
 	snap := p.Catalog.Snapshot()
 	items := snap.List(st.query())
+	fuzzy := false
+	if st.Q != "" && len(items) == 0 && len(snap.EpisodeHits(st.query())) == 0 { // nothing exact: what is like the typed text (a typing mistake)
+		q := st.query()
+		q.Fuzzy = true
+		if items = snap.List(q); len(items) > 0 {
+			fuzzy = true
+		}
+	}
+	watch, err := p.Store.WatchProgress(r.Context())
+	if err != nil {
+		p.Log.Warn("watch progress", "error", err) // the catalog works without the bars
+	}
+	catalog.SortForCatalog(items, watch)
+	catalog.SortByRelevance(items, st.Q) // a search: the name before the original name before the rest of the text
 	hits := snap.EpisodeHits(st.query()) // only when searching, always after the titles
 	rows := singleRows(items)
-	if st.Q == "" && st.Collection == "" { // the titles of a collection are one tile; searching and an open collection show them one by one
+	wantColl, kinds := st.hasType(typeCollection), st.kinds()
+	if st.Q == "" && st.Collection == "" || wantColl && st.Collection == "" { // the titles of a collection are one tile; searching and an open collection show them one by one
 		rows = groupRows(items)
+		apart := p.Catalog.Settings().CollApart
+		switch {
+		case wantColl && len(kinds) > 0:
+			rows = allRows(items) // the collections and the titles of the kinds that are on
+		case wantColl:
+			rows = slices.DeleteFunc(rows, func(r catalogRow) bool { return r.coll == "" }) // only the collections
+		case apart && len(kinds) > 0:
+			rows = singleRows(items) // a filter by the kind of the title lists the titles, the collections are not of a kind
+		case apart:
+			rows = allRows(items) // the setting: the tile of a collection and all its titles as well
+		}
+	}
+	if st.Q == "" && st.Collection == "" {
+		sortRows(rows, watch, p.Catalog.Settings().CollApart) // the tiles of collections are in the order too, but only a film or a series is "being watched"
 	}
 	total := len(rows) + len(hits)
-	c := p.common("Katalog")
-	perPage := c.perPage(GridCols * GridRows)
+	c := p.common("Videosat")
+	perPage := c.perPage(c.TileCols * GridRows)
 	if st.View == viewList {
 		perPage = c.perPage(ListRows)
 	}
@@ -213,17 +277,20 @@ func (p *Pages) catalogPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	d := catalogPageData{common: c, List: st.View == viewList}
+	d := catalogPageData{common: c, List: st.View == viewList, Fuzzy: fuzzy}
 	d.addScript("/js/suggest.js")
 	d.addScript("/js/marquee.js")
+	d.addScript("/js/remember.js")
+	d.addScript("/js/tags-all.js")
 	d.Views = viewButtons(st.View, func(v string) string { return st.with(func(s *state) { s.View, s.Page = v, 1 }).href() })
-	d.GridClass = "cols-" + strconv.Itoa(GridCols) + " rows-" + strconv.Itoa(GridRows)
+	d.GridClass = "cols-" + strconv.Itoa(c.TileCols) + " rows-" + strconv.Itoa(GridRows)
 	if d.List {
 		d.GridClass = "rows-" + strconv.Itoa(ListRows)
 	}
-	for _, o := range durOptions {
-		d.Durs = append(d.Durs, Btn{Label: o[1], Class: "filter", On: st.Dur == o[0], Href: st.with(func(s *state) { s.Dur, s.Page = toggled(st.Dur, o[0]), 1 }).href()})
+	for _, o := range typeOptions {
+		d.Durs = append(d.Durs, Btn{Label: o[1], Class: "filter", On: st.hasType(o[0]), Href: st.with(func(s *state) { s.Types, s.Page = st.withType(o[0]), 1 }).href()})
 	}
+	d.Durs = append(d.Durs, Btn{Label: "nezhlédnuté", Class: "filter", On: st.Unseen, Href: st.with(func(s *state) { s.Unseen, s.Page = !st.Unseen, 1 }).href()}) // only what was not seen yet
 	pickHref := func(kind string) string {
 		return "/pick.html?" + url.Values{"kind": {kind}, "from": {st.values(true).Encode()}}.Encode()
 	}
@@ -236,7 +303,7 @@ func (p *Pages) catalogPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	d.TagChips, d.HasMoreTags = p.tagChips(st, snap)
-	d.MoreTags = Btn{Label: "Další ▸", Class: "filter", Href: pickHref("tag")}
+	d.MoreTags = Btn{Label: "Všechny štítky", Class: "filter tags-toggle", Href: pickHref("tag")} // without scripts the link opens the picker; tags-all.js turns it into the panel
 	if st.Q != "" {
 		d.ClearQuery = st.with(func(s *state) { s.Q, s.Page = "", 1 }).href()
 	}
@@ -246,13 +313,20 @@ func (p *Pages) catalogPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	slices.SortFunc(d.Hidden, func(a, b [2]string) int { return strings.Compare(a[0]+a[1], b[0]+b[1]) })
-	d.Reset = Btn{Label: "✕", Title: "Zrušit filtry", Href: "/", Disabled: !st.filtered(), Class: "icon btn-reset"}
+	d.Active = len(st.Tags)
+	d.Active += len(st.Types)
+	if st.Unseen {
+		d.Active++
+	}
+	for _, v := range []string{st.Dur, st.Lang} {
+		if v != "" {
+			d.Active++
+		}
+	}
+	d.Found, d.Of = total, len(groupRows(snap.List(catalog.Query{})))
+	d.Reset = Btn{Label: "", Title: "Zrušit filtry", Href: "/", Disabled: !st.filtered(), Class: "icon btn-reset"} // the cross is drawn by the CSS
 
 	from2 := st.values(true).Encode()
-	watch, err := p.Store.WatchProgress(r.Context())
-	if err != nil {
-		p.Log.Warn("watch progress", "error", err) // the catalog works without the bars
-	}
 	for i := from; i < to; i++ {
 		var t tileView
 		switch {
@@ -346,7 +420,7 @@ func (p *Pages) playPage(w http.ResponseWriter, r *http.Request) {
 			ep = p.continueEpisode(r, it, band, filtered)
 		}
 		if ep == 0 {
-			p.render(w, http.StatusNotFound, "title_missing.html", titlePageData{common: p.common("Katalog"), Back: "/"})
+			p.render(w, http.StatusNotFound, "title_missing.html", titlePageData{common: p.common("Videosat"), Back: "/"})
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -364,20 +438,31 @@ func (p *Pages) playPage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		id, _ := strconv.ParseInt(r.URL.Query().Get("e"), 10, 64)
 		if it, ep := p.Catalog.Snapshot().Episode(id); ep != nil {
-			target, mark = ep.URL, func() error { return p.Store.MarkPlayed(r.Context(), id) }
+			target, mark = ep.URL, func() error {
+				// a series that was watched to the end starts again: the new viewing begins with nothing watched
+				if done, err := p.Store.SeriesWatched(r.Context(), it.ID); err == nil && done {
+					if _, err := p.Store.ResetProgress(r.Context(), it.ID); err != nil {
+						p.Log.Warn("resetting the progress of a finished series", "title", it.ID, "error", err)
+					}
+				}
+				return p.Store.MarkPlayed(r.Context(), id)
+			}
 			titleID, episodeID, player = it.ID, id, "/watch?e="+strconv.FormatInt(id, 10)
 		}
 	}
 	if target == "" {
-		p.render(w, http.StatusNotFound, "title_missing.html", titlePageData{common: p.common("Katalog"), Back: "/"})
+		p.render(w, http.StatusNotFound, "title_missing.html", titlePageData{common: p.common("Videosat"), Back: "/"})
 		return
 	}
-	if err := mark(); err != nil {
-		p.Log.Warn("mark played", "url", r.URL.RawQuery, "error", err) // playing matters more than the mark
-	} else if err := p.Reload(r.Context()); err != nil {
-		p.Log.Warn("reload after play", "error", err)
-	}
-	if r.URL.Query().Get("orig") == "" && p.playable(r, titleID, episodeID, target) {
+	viaPlayer := r.URL.Query().Get("orig") == "" && p.playable(r, titleID, episodeID, target)
+	if !viaPlayer { // the original site: there is nothing to measure the playing by, so it counts at once
+		if err := mark(); err != nil {
+			p.Log.Warn("mark played", "url", r.URL.RawQuery, "error", err) // playing matters more than the mark
+		} else if err := p.Reload(r.Context()); err != nil {
+			p.Log.Warn("reload after play", "error", err)
+		}
+	} // in the player it counts after minPlayed of playing (positionPage), so clicking through the videos is not playing them
+	if viaPlayer {
 		target = player
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -410,12 +495,39 @@ func (p *Pages) positionPage(w http.ResponseWriter, r *http.Request) {
 	sec, _ := strconv.Atoi(r.PostFormValue("s"))
 	dur, _ := strconv.Atoi(r.PostFormValue("d"))
 	if sec >= 0 && sec < 24*3600 && dur >= 0 && dur < 24*3600 {
-		if err := p.Store.SavePosition(r.Context(), titleID, epID, sec, dur); err != nil {
-			p.Log.Warn("saving the position", "error", err)
+		// The viewing counts (the play, the position, the watched episode) after minPlayed of net playing time, so that clicking through
+		// the videos is not playing them. A client that does not send the time (p) is taken as having played enough.
+		played, hasTime := playedTime(r)
+		enough := !hasTime || played >= playedEnough(dur)
+		if !enough && played >= carryOnPlayed { // a position that was saved before moves on once the viewer really carries on
+			if saved, err := p.Store.Position(r.Context(), titleID, epID); err == nil && saved > 0 {
+				enough = true
+			}
 		}
-		if epID != 0 && dur > 0 && sec*100 >= dur*95 { // watched to the end: it counts for the progress of the series
-			if err := p.Store.MarkWatched(r.Context(), titleID, epID); err != nil {
-				p.Log.Warn("marking the episode watched", "error", err)
+		if enough {
+			if r.PostFormValue("c") == "1" && hasTime && played >= playedEnough(dur) { // the first time it is enough: the play counts
+				p.countPlay(r.Context(), titleID, epID)
+			}
+			if err := p.Store.SavePosition(r.Context(), titleID, epID, sec, dur); err != nil {
+				p.Log.Warn("saving the position", "error", err)
+			}
+			if dur > 0 && sec*100 >= dur*95 { // watched to the end (the end titles do not have to be): the progress is gone, the title is seen
+				seen := epID == 0
+				if epID != 0 { // an episode counts for the progress of the series, and the series is seen when all of its episodes are
+					if err := p.Store.MarkWatched(r.Context(), titleID, epID); err != nil {
+						p.Log.Warn("marking the episode watched", "error", err)
+					}
+					if done, err := p.Store.SeriesWatched(r.Context(), titleID); err == nil && done {
+						seen = true
+					}
+				}
+				if seen {
+					if _, err := p.Store.SetSeen(r.Context(), true, titleID); err != nil {
+						p.Log.Warn("marking the title seen", "error", err)
+					} else if err := p.Reload(r.Context()); err != nil {
+						p.Log.Warn("reload after seen", "error", err)
+					}
+				}
 			}
 		}
 	}
@@ -456,6 +568,7 @@ type watchData struct {
 	Thumbs           string // address of the numbered snapshots of the recording (…/<hash>/), empty when there are none
 	Prev, Next       string // /play links of the neighbouring episodes of a series (empty at the ends)
 	AutoNext         bool   // the next episode opens in the player, so it follows by itself when this one ends
+	EpIndex, EpTotal int    // which episode of how many (a series; 0 = a film)
 	Stored, Streamed bool
 }
 
@@ -463,7 +576,11 @@ type watchData struct {
 func episodeOrder(it *catalog.Item) []model.Episode {
 	var out []model.Episode
 	for _, se := range it.Seasons {
-		out = append(out, se.Episodes...)
+		for _, e := range se.Episodes {
+			if !e.Missing() { // an episode without a source is skipped: the next one and the automatic play go past it
+				out = append(out, e)
+			}
+		}
 	}
 	return out
 }
@@ -472,7 +589,7 @@ func episodeOrder(it *catalog.Item) []model.Episode {
 // What the player cannot show goes to the original.
 func (p *Pages) watchPage(w http.ResponseWriter, r *http.Request) {
 	missing := func() {
-		p.render(w, http.StatusNotFound, "title_missing.html", titlePageData{common: p.common("Katalog"), Back: "/"})
+		p.render(w, http.StatusNotFound, "title_missing.html", titlePageData{common: p.common("Videosat"), Back: "/"})
 	}
 	var it *catalog.Item
 	var ep *model.Episode
@@ -490,7 +607,7 @@ func (p *Pages) watchPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var epID int64
-	d := watchData{common: p.common(it.Name + " – Katalog"), Name: it.Name, Back: "/title.html?id=" + strconv.FormatInt(it.ID, 10)}
+	d := watchData{common: p.common(it.Name + " – Videosat"), Name: it.Name, Back: "/title.html?id=" + strconv.FormatInt(it.ID, 10)}
 	if ep != nil {
 		epID, d.Orig = ep.ID, ep.URL
 		d.Name = strconv.Itoa(ep.Number) + ". díl"
@@ -535,6 +652,7 @@ func (p *Pages) watchPage(w http.ResponseWriter, r *http.Request) {
 			if e.ID != ep.ID {
 				continue
 			}
+			d.EpIndex, d.EpTotal = i+1, len(eps)
 			if i > 0 {
 				d.Prev = playHref(eps[i-1].ID)
 			}
@@ -557,6 +675,11 @@ func (p *Pages) watchPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if th := prehraj.ThumbURL(d.Orig); th != "" {
 		d.Thumbs = strings.TrimSuffix(th, "1.jpg")
+	}
+	if d.Stored { // a video stored here has its own snapshots when they were made (ffmpeg), the site's ones are only for its recordings
+		if file := strings.TrimPrefix(d.Video, "/video/"); videodl.HasThumbs(p.Videos.Dir(), file) {
+			d.Thumbs = "/video-thumbs/" + file + "/"
+		}
 	}
 	d.addScript("/js/player.js")
 	w.Header().Set("Cache-Control", "no-store") // the stream address is signed and expires
@@ -582,10 +705,10 @@ func episodeTile(h catalog.EpisodeHit) tileView {
 	return v
 }
 
-// maxTagChips is generous: the CSS hides the chips that do not fit on one row.
-const maxTagChips = 30
+// maxTagChips is generous: the CSS hides the chips that do not fit on one row, and tags-all.js lists all of them in a panel.
+const maxTagChips = 500
 
-// tagChips are the most frequent tags as toggle chips (AND); selected ones are always shown.
+// tagChips are the tags as toggle chips (AND): the selected ones first, then by frequency.
 func (p *Pages) tagChips(st state, snap *catalog.Snapshot) ([]Btn, bool) {
 	// Stable set and order: the most frequent tags in the whole catalog (not by the current filter), sorted by
 	// count so that the chips do not shift after a click. A tag without results is only dimmed.
@@ -596,19 +719,19 @@ func (p *Pages) tagChips(st state, snap *catalog.Snapshot) ([]Btn, bool) {
 		}
 		return strings.Compare(a.Value, b.Value)
 	})
+	// the selected tags come first, so a tag picked from the panel of all tags is in the visible part of the row; the rest keep the order by count
 	shown := map[string]bool{}
 	var names []string
-	for _, f := range all {
-		if len(names) < maxTagChips {
-			shown[f.Value], names = true, append(names, f.Value)
-		}
-	}
-	for _, t := range st.Tags { // a selected tag outside the most frequent ones is appended at the end
+	for _, t := range st.Tags {
 		if !shown[t] {
 			shown[t], names = true, append(names, t)
 		}
 	}
-	head := names[:min(len(names), maxTagChips)]
+	for _, f := range all {
+		if len(names) < maxTagChips && !shown[f.Value] {
+			shown[f.Value], names = true, append(names, f.Value)
+		}
+	}
 
 	counts := map[string]int{}
 	for _, f := range snap.Facets(st.query()).Tags {
@@ -626,17 +749,17 @@ func (p *Pages) tagChips(st state, snap *catalog.Snapshot) ([]Btn, bool) {
 			}
 		}).href()})
 	}
-	return chips, len(all) > len(head)
+	return chips, len(all) > 0 // the one "Všechny" button: a link to the paged picker, which tags-all.js turns into the panel of all tags
 }
 
 func (p *Pages) tile(it *catalog.Item, dur, view, from string) tileView {
 	v := tileView{
-		Name: it.Name, Color: colorClass(it.Name), Badge: csfdBadge(it.CsfdPercent), Pinned: it.Pinned,
+		Name: it.Name, Color: colorClass(it.Name), Badge: csfdBadge(it.CsfdPercent), Pinned: it.Pinned, Seen: it.Seen,
 		Detail: "/title.html?" + titleValues(it.ID, "", dur, 0, from, view).Encode(),
 		Meta:   tileMeta(it, true),
 	}
 	v.GridMeta = v.Meta
-	v.Type, v.Lang = typeLabel(it.Type), langChip(it.AudioLang, it.IsDubbed)
+	v.Type, v.Lang = typeLabel(it.Type), langInfo(it)
 	v.Strip, v.Icon = typeLabel(it.Type), "film"
 	score := ""
 	if it.CsfdPercent != nil {
@@ -694,9 +817,9 @@ func tileMeta(it *catalog.Item, withLength bool) string {
 		if it.EpisodeCount > 0 {
 			episodes = partsLabel(it.EpisodeCount)
 		}
-		return joinParts(typeLabel(it.Type), size, episodes, langChip(it.AudioLang, it.IsDubbed), ageLabel(it.AgeMin))
+		return joinParts(typeLabel(it.Type), size, episodes, langInfo(it), ageLabel(it.AgeMin))
 	}
-	return joinParts(typeLabel(it.Type), size, langChip(it.AudioLang, it.IsDubbed), ageLabel(it.AgeMin))
+	return joinParts(typeLabel(it.Type), size, langInfo(it), ageLabel(it.AgeMin))
 }
 
 func titleValues(id int64, season, dur string, page int, from, view string) url.Values {
@@ -792,7 +915,7 @@ func (p *Pages) pickPage(w http.ResponseWriter, r *http.Request) {
 		return 0
 	})
 
-	c := p.common("Výběr – Katalog")
+	c := p.common("Výběr – Videosat")
 	cur, pages, from0, to := paginate(len(list), c.perPage(PickerPerPage), page)
 	pickURL := func(sel []string, pg int) string {
 		v := url.Values{"kind": {kind}, "from": {from}, "s": {"1"}}
@@ -853,20 +976,21 @@ type episodeView struct {
 	Src                                     Src
 	Last                                    bool // the episode played last
 	Local                                   bool // the video is stored locally
+	Off                                     bool // known by its name only: shown grey, nothing to play
 	Season                                  int
 }
 
-// seasonGroup is a season on the page of a series that shows all its seasons: the first episodes and a link to the whole season.
+// seasonGroup is a season on the page of a series that shows all its seasons: all its episodes under the heading of the season.
 type seasonGroup struct {
 	Title, Count string
 	Episodes     []episodeView
-	More         string // the whole season (empty when all its episodes are shown)
-	MoreLabel    string
 }
 
 type titlePageData struct {
 	common
 	searchData
+	CanReset    bool // the title was started: the button that forgets how far the viewer is
+	Seen        bool // seen already: the button that marks or unmarks it
 	Back        string
 	Name        string
 	Poster      string
@@ -884,6 +1008,10 @@ type titlePageData struct {
 	TmdbBadge   *Badge
 	Description string
 	TagsLine    string
+	TagList     []string // the tags of a series as chips under the title
+	Director    string   // "Režie: …" of a series
+	Count       string   // how many episodes the list shows ("38 epizod")
+	EpCols      int      // episode tiles in a row (the grids of the seasons)
 	ID          int64
 	Pinned      bool
 	Here        string // this page (where the pin button returns to)
@@ -910,7 +1038,7 @@ func (p *Pages) pinPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
 	if err := p.Store.SetPinned(r.Context(), id, r.PostFormValue("pinned") == "1"); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			p.render(w, http.StatusNotFound, "title_missing.html", titlePageData{common: p.common("Katalog"), Back: "/"})
+			p.render(w, http.StatusNotFound, "title_missing.html", titlePageData{common: p.common("Videosat"), Back: "/"})
 			return
 		}
 		p.Log.Error("pin", "title", id, "error", err)
@@ -927,6 +1055,45 @@ func (p *Pages) pinPage(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
+// seenPage marks a title as seen or unmarks it (from its detail) and returns to the page it was sent from.
+func (p *Pages) seenPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
+	n, err := p.Store.SetSeen(r.Context(), r.PostFormValue("seen") == "1", id)
+	if err != nil {
+		p.Log.Error("seen", "title", id, "error", err)
+		http.Error(w, "Interní chyba serveru.", http.StatusInternalServerError)
+		return
+	}
+	if n > 0 {
+		if err := p.Reload(r.Context()); err != nil {
+			p.Log.Warn("reload after seen", "error", err)
+		}
+	}
+	back := r.PostFormValue("back")
+	if !strings.HasPrefix(back, "/title.html?") { // only back to a detail, never anywhere else
+		back = "/title.html?id=" + strconv.FormatInt(id, 10)
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
+// resetProgressPage forgets how far the viewer is in a title (from its detail) and returns to the page it was sent from.
+func (p *Pages) resetProgressPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
+	if _, err := p.Store.ResetProgress(r.Context(), id); err != nil {
+		p.Log.Error("reset progress", "title", id, "error", err)
+		http.Error(w, "Interní chyba serveru.", http.StatusInternalServerError)
+		return
+	}
+	if err := p.Reload(r.Context()); err != nil {
+		p.Log.Warn("reload after reset", "error", err)
+	}
+	back := r.PostFormValue("back")
+	if !strings.HasPrefix(back, "/title.html?") { // only back to a detail, never anywhere else
+		back = "/title.html?id=" + strconv.FormatInt(id, 10)
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
 func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	id, _ := strconv.ParseInt(q.Get("id"), 10, 64)
@@ -935,14 +1102,17 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 		dur = ""
 	}
 	it := p.Catalog.Snapshot().Get(id)
-	d := titlePageData{common: p.common("Katalog"), Back: backHref(from)}
+	d := titlePageData{common: p.common("Videosat"), Back: backHref(from)}
 	if it == nil {
 		p.render(w, http.StatusNotFound, "title_missing.html", d)
 		return
 	}
-	d.Title = it.Name + " – Katalog"
+	d.Title = it.Name + " – Videosat"
 	d.Name, d.Color = it.Name, colorClass(it.Name)
-	d.ID, d.Pinned, d.Here = it.ID, it.Pinned, r.URL.RequestURI()
+	d.ID, d.Pinned, d.Seen, d.Here = it.ID, it.Pinned, it.Seen, r.URL.RequestURI()
+	if watch, err := p.Store.WatchProgress(r.Context()); err == nil {
+		d.CanReset = watch[it.ID] > 0 || it.LastEpisodeID != nil
+	}
 	if it.PosterFile != nil {
 		d.Poster = "/media/" + *it.PosterFile
 	}
@@ -962,21 +1132,15 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 		year = strconv.Itoa(*it.Year)
 	}
 	lang := ""
-	if it.AudioLang != nil {
+	czech := it.AudioLang != nil && *it.AudioLang == "cs" // the usual case says nothing: the language and the subtitles are only for a title that is not Czech
+	if it.AudioLang != nil && !czech {
 		lang = langAdj(*it.AudioLang)
-		if it.IsDubbed {
-			lang += " (dabing)"
-		}
 	}
 
 	if it.Type != model.TypeSeries {
-		d.Line = joinParts(year, runtimeLabel(it.RuntimeMin), ageLabel(it.AgeMin), lang, directorLabel(it))
-		var subs []string
-		for _, l := range it.SubtitleLangs {
-			subs = append(subs, langAdj(l))
-		}
-		if len(subs) > 0 {
-			d.Subtitles = "Titulky: " + joinParts(subs...)
+		d.Line = joinParts(year, countryLabel(it), runtimeLabel(it.RuntimeMin), resolutionLabel(it.Resolution), ageLabel(it.AgeMin), lang, directorLabel(it))
+		if czechSubtitles(it) {
+			d.Subtitles = "České titulky"
 		}
 		if len(it.Tags) > 0 {
 			d.TagsLine = "Štítky: " + joinParts(it.Tags...)
@@ -995,7 +1159,8 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	d.Line = joinParts(year, seasonsLabel(it.SeasonCount), episodesLabel(it.EpisodeCount), strings.Join(it.Tags, ", "), ageLabel(it.AgeMin), lang, directorLabel(it))
+	d.Line = joinParts(year, countryLabel(it), seasonsLabel(it.SeasonCount), episodesLabel(it.EpisodeCount), ageLabel(it.AgeMin), lang)
+	d.TagList, d.Director = it.Tags, directorLabel(it)
 	if len(it.Seasons) == 0 {
 		d.NoSeasons = true
 		p.render(w, http.StatusOK, "title_series.html", d)
@@ -1031,7 +1196,7 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 	if dur != "" { // duration filter from the catalog: a chip with ✕ cancels it
 		for _, o := range durOptions {
 			if o[0] == dur {
-				d.Durs = append(d.Durs, Btn{Label: "Délka: " + o[1] + " ✕", On: true, Href: href(curSeason, 1, "", view)})
+				d.Durs = append(d.Durs, Btn{Label: "Délka: " + o[1] + " ×", On: true, Href: href(curSeason, 1, "", view)})
 			}
 		}
 	}
@@ -1039,6 +1204,7 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 
 	d.addScript("/js/marquee.js")
 	d.addScript("/js/more.js")
+	d.addScript("/js/intro.js")
 	stored := map[int64]bool{} // episodes with a locally stored video
 	if p.videosStored() {
 		if lv, err := p.Store.ListLocal(r.Context(), it.ID); err != nil {
@@ -1068,9 +1234,19 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 					name = n
 				}
 			}
+			if e.Missing() {
+				ev := episodeView{Season: se.Number, No: e.Number, Name: name, Off: true, Color: colorClass(name),
+					Meta:   joinParts(strconv.Itoa(se.Number)+". řada", "díl "+strconv.Itoa(e.Number), "zatím bez zdroje"),
+					Length: runtimeLabel(e.RuntimeMin), GridMeta: strconv.Itoa(e.Number) + ". díl · zatím bez zdroje"}
+				if it.PosterFile != nil {
+					ev.Poster = "/media/" + *it.PosterFile
+				}
+				eps = append(eps, ev)
+				continue
+			}
 			ev := episodeView{Season: se.Number, No: e.Number, Name: name, URL: playHref(e.ID), Last: it.LastEpisodeID != nil && *it.LastEpisodeID == e.ID, Local: stored[e.ID], Color: colorClass(name), Src: sourceOf(model.SourceOf(e.URL)),
 				Meta:   joinParts(strconv.Itoa(se.Number)+". řada", "díl "+strconv.Itoa(e.Number), runtimeLabel(e.RuntimeMin)),
-				Length: runtimeLabel(e.RuntimeMin), GridMeta: joinParts(strconv.Itoa(e.Number)+". díl", runtimeLabel(e.RuntimeMin))}
+				Length: runtimeLabel(e.RuntimeMin), GridMeta: strconv.Itoa(e.Number) + ". díl"}
 			switch { // the episode's own image, otherwise the series image
 			case e.PosterFile != nil:
 				ev.Poster = "/media/" + *e.PosterFile
@@ -1087,15 +1263,17 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 			eps = append(eps, ev)
 		}
 	}
-	perPage := d.perPage(EpisodeCols * EpisodeRows)
-	d.GridClass = "cols-" + strconv.Itoa(EpisodeCols) + " rows-" + strconv.Itoa(EpisodeRows) + " wide"
+	epCols := d.episodeCols()
+	d.EpCols = epCols
+	perPage := d.perPage(epCols * EpisodeRows)
+	d.GridClass = "cols-" + strconv.Itoa(epCols) + " rows-" + strconv.Itoa(EpisodeRows) + " wide"
 	if d.List = view == viewList; d.List {
 		perPage = d.perPage(EpisodeListRows)
 		d.GridClass = "rows-" + strconv.Itoa(EpisodeListRows)
 	}
+	d.Count = episodesLabel(len(eps))
 	d.Continue, d.ContinueLabel = p.continueButton(r, it)
 	if curIdx < 0 && len(it.Seasons) > 1 && !d.List { // all seasons: one under another, the first episodes of each and a link to the whole season
-		const show = EpisodeCols * 2
 		for _, se := range it.Seasons {
 			var inSeason []episodeView
 			for _, ev := range eps {
@@ -1107,10 +1285,6 @@ func (p *Pages) titlePage(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			g := seasonGroup{Title: strconv.Itoa(se.Number) + ". řada", Count: episodesLabel(len(inSeason)), Episodes: inSeason}
-			if len(inSeason) > show {
-				g.Episodes = inSeason[:show]
-				g.More, g.MoreLabel = href(strconv.Itoa(se.Number), 1, dur, view), "Zobrazit všech "+episodesLabel(len(inSeason))+" ▾"
-			}
 			d.Groups = append(d.Groups, g)
 		}
 		d.NoEpisodes = len(d.Groups) == 0
@@ -1206,12 +1380,33 @@ func groupRows(items []*catalog.Item) []catalogRow {
 	return rows
 }
 
+// allRows is the tile of every collection (at the place of its first title) and then every title on its own.
+func allRows(items []*catalog.Item) []catalogRow {
+	first := map[*catalog.Item][]catalogRow{}
+	for _, r := range groupRows(items) {
+		if r.coll != "" {
+			first[r.it] = append(first[r.it], r)
+		}
+	}
+	rows := make([]catalogRow, 0, len(items))
+	for _, it := range items {
+		rows = append(rows, first[it]...)
+		rows = append(rows, catalogRow{it: it})
+	}
+	return rows
+}
+
 // collectionTile is the tile of a collection: it opens the catalog limited to it.
 func collectionTile(r catalogRow, st state) tileView {
 	v := tileView{
 		Name: r.coll, Color: colorClass(r.coll), Strip: "Kolekce", StripInfo: itemsLabel(len(r.members)), Icon: "coll", Meta: itemsLabel(len(r.members)), Stack: true,
 		Type: "Kolekce", Range: itemsLabel(len(r.members)),
-		Detail: st.with(func(s *state) { s.Collection, s.Page = r.coll, 1 }).href(),
+		Detail: st.with(func(s *state) {
+			s.Collection, s.Page = r.coll, 1
+			if s.hasType(typeCollection) { // inside a collection its titles are listed, not the collections
+				s.Types = s.kinds()
+			}
+		}).href(),
 	}
 	if byDirector(r) {
 		v.Strip, v.Type, v.Icon = "Režisér", "Režisér", "director"
@@ -1256,4 +1451,145 @@ func tmdbLink(it *catalog.Item) (string, *Badge) {
 	b := csfdBadge(it.TmdbPercent)
 	b.Text = fmt.Sprintf("TMDB %d %%", *it.TmdbPercent)
 	return url, b
+}
+
+// tileLang is the language on a tile and in the list: Czech (also dubbed) is the usual case and says nothing, so only another
+// language is shown.
+func tileLang(code *string, dubbed bool) string {
+	if code == nil || *code == "cs" {
+		return ""
+	}
+	return langChip(code, dubbed)
+}
+
+// countryLabel is the country of origin for the line of the detail ("" without it).
+func countryLabel(it *catalog.Item) string {
+	if it.Country == nil {
+		return ""
+	}
+	return strings.TrimSpace(*it.Country)
+}
+
+// sortRows puts the tiles in the order of the catalog: the pinned ones first, then the films and series that are being watched, then by
+// how many times they were played, and the rest alphabetically. A collection is placed like a title of its own: it is pinned when one of its
+// titles is (not when the titles of collections are listed apart: the pinned one is then at the top on its own), it has no plays (the plays of its titles do not count), and it is never "being watched" (a started title in it must not move the whole
+// collection forward), its name is the collection's.
+func sortRows(rows []catalogRow, watch map[int64]int, apart bool) {
+	type key struct {
+		pinned, partly bool
+		plays          int
+	}
+	keys := make(map[int]key, len(rows)) // by the position the row has now
+	names := make([]string, len(rows))
+	for i, r := range rows {
+		if r.coll == "" {
+			w := watch[r.it.ID]
+			keys[i], names[i] = key{r.it.Pinned, w > 0 && w < 100, r.it.PlayCount}, r.it.Name
+			continue
+		}
+		k := key{}
+		for _, m := range r.members {
+			k.pinned = k.pinned || m.Pinned && !apart // the pinned title of a collection that is listed apart is at the top on its own
+		}
+		keys[i], names[i] = k, r.coll
+	}
+	nameKeys := catalog.NameKeys(names)
+	order := make([]int, len(rows))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		ka, kb := keys[a], keys[b]
+		switch {
+		case ka.pinned != kb.pinned:
+			if ka.pinned {
+				return -1
+			}
+			return 1
+		case ka.partly != kb.partly:
+			if ka.partly {
+				return -1
+			}
+			return 1
+		case ka.plays != kb.plays:
+			return kb.plays - ka.plays
+		}
+		return bytes.Compare(nameKeys[a], nameKeys[b])
+	})
+	sorted := make([]catalogRow, len(rows))
+	for i, from := range order {
+		sorted[i] = rows[from]
+	}
+	copy(rows, sorted)
+}
+
+// czechSubtitles tells that a foreign title has Czech subtitles: the only subtitles that matter, and not for a Czech title or a Slovak one
+// (a Slovak recording is understood without them).
+func czechSubtitles(it *catalog.Item) bool {
+	if it.AudioLang == nil || *it.AudioLang == "cs" || *it.AudioLang == "sk" {
+		return false
+	}
+	return slices.Contains(it.SubtitleLangs, "cs")
+}
+
+// langInfo is the language of a title that is not Czech and "+ tit" when it has Czech subtitles ("EN + tit"); "" for a Czech title.
+func langInfo(it *catalog.Item) string {
+	lang := tileLang(it.AudioLang, it.IsDubbed)
+	if lang != "" && czechSubtitles(it) {
+		lang += " + tit"
+	}
+	return lang
+}
+
+// minPlayed is how long a video has to be played (net, without the pauses and the jumps) to count as played: shorter videos need half of
+// their length.
+const minPlayed = 5 * 60
+
+// carryOnPlayed is the net playing time after which an already saved position follows the playback (a shorter look is not progress).
+const carryOnPlayed = 60
+
+func playedEnough(duration int) int {
+	if duration > 0 {
+		return min(minPlayed, duration/2)
+	}
+	return minPlayed
+}
+
+// playedTime is the net seconds of playing that the player reports (p), and whether it reported them.
+func playedTime(r *http.Request) (int, bool) {
+	v := r.PostFormValue("p")
+	if v == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, true
+	}
+	return min(n, 24*3600), true
+}
+
+// countPlay makes the viewing count as a play: the number of plays, the episode played last, and a series that was watched to the end
+// starts again from nothing.
+func (p *Pages) countPlay(ctx context.Context, titleID, epID int64) {
+	var err error
+	if epID != 0 {
+		if done, derr := p.Store.SeriesWatched(ctx, titleID); derr == nil && done {
+			if _, rerr := p.Store.ResetProgress(ctx, titleID); rerr != nil {
+				p.Log.Warn("resetting the progress of a finished series", "title", titleID, "error", rerr)
+			}
+		}
+		err = p.Store.MarkPlayed(ctx, epID)
+	} else {
+		err = p.Store.MarkTitlePlayed(ctx, titleID)
+	}
+	if err != nil {
+		p.Log.Warn("mark played", "title", titleID, "error", err)
+		return
+	}
+	if _, err := p.Store.SetSeen(ctx, true, titleID); err != nil { // watched for long enough: it has been seen (a rewatch of it may be going on)
+		p.Log.Warn("marking the title seen", "title", titleID, "error", err)
+	}
+	if err := p.Reload(ctx); err != nil {
+		p.Log.Warn("reload after play", "error", err)
+	}
 }

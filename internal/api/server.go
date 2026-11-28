@@ -9,15 +9,15 @@ import (
 	"strings"
 	"sync"
 
-	"katalog/internal/auth"
-	"katalog/internal/catalog"
-	"katalog/internal/config"
-	"katalog/internal/db"
-	"katalog/internal/importer"
-	"katalog/internal/media"
-	"katalog/internal/playback"
-	"katalog/internal/settings"
-	"katalog/internal/web"
+	"videosat/internal/auth"
+	"videosat/internal/catalog"
+	"videosat/internal/config"
+	"videosat/internal/db"
+	"videosat/internal/importer"
+	"videosat/internal/media"
+	"videosat/internal/playback"
+	"videosat/internal/settings"
+	"videosat/internal/web"
 )
 
 type Server struct {
@@ -59,12 +59,24 @@ func (s *Server) Reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	cols, err := s.store.TileCols(ctx)
+	if err != nil {
+		return err
+	}
+	scale, err := s.store.UIScale(ctx)
+	if err != nil {
+		return err
+	}
+	collTitles, err := s.store.CollTitles(ctx)
+	if err != nil {
+		return err
+	}
 	bg, err := s.store.Background(ctx)
 	if err != nil {
 		return err
 	}
 	s.cat.Replace(catalog.Build(titles))
-	s.cat.SetSettings(catalog.Settings{Theme: theme, Paging: paging, Background: bg})
+	s.cat.SetSettings(catalog.Settings{Theme: theme, Paging: paging, TileCols: cols, UIScale: scale, CollApart: collTitles == db.CollTitlesApart, Background: bg})
 	return nil
 }
 
@@ -91,6 +103,7 @@ func (s *Server) Routes() []Route {
 		{"GET", "/healthz", false, s.healthz},
 		{"GET", "/media/{file}", false, s.serveMedia},
 		{"GET", "/video/{file}", false, s.serveVideo},
+		{"GET", "/video-thumbs/{file}/{img}", false, s.serveVideoThumb},
 		{"GET", v + "/openapi.yaml", false, s.openapi},
 		{"GET", v + "/titles", false, s.listTitles},
 		{"GET", v + "/titles/{id}", false, s.getTitle},
@@ -126,6 +139,9 @@ func (s *Server) Routes() []Route {
 		{"PUT", v + "/wanted/{key}", true, s.saveWanted},
 		{"DELETE", v + "/wanted/{key}", true, s.deleteWanted},
 		{"POST", v + "/wanted/process", true, s.processWanted},
+		{"POST", v + "/wanted/accept", true, s.acceptWanted},
+		{"POST", v + "/wanted/discard", true, s.discardWanted},
+		{"POST", v + "/wanted/{key}/pick", true, s.pickWanted},
 		{"GET", v + "/rescan", true, s.rescanStatus},
 		{"POST", v + "/rescan", true, s.startRescan},
 		{"PATCH", v + "/settings", true, s.patchSettings},

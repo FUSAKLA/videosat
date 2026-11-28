@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"katalog/internal/db"
+	"videosat/internal/db"
 )
 
 func mp4(n int) []byte {

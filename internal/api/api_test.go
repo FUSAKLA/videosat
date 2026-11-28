@@ -25,10 +25,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"katalog/internal/auth"
-	"katalog/internal/config"
-	"katalog/internal/db"
-	"katalog/internal/media"
+	"videosat/internal/auth"
+	"videosat/internal/config"
+	"videosat/internal/db"
+	"videosat/internal/media"
 )
 
 const apiToken = "0123456789abcdef0123456789abcdef"
@@ -119,11 +119,11 @@ func TestSessionWriteNeedsCSRFHeader(t *testing.T) {
 	r.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	e.h.ServeHTTP(w, r)
-	assert.Equal(t, 401, w.Code, "without X-Katalog")
+	assert.Equal(t, 401, w.Code, "without X-Videosat")
 
 	r = httptest.NewRequest("POST", "/api/v1/titles", strings.NewReader(body))
 	r.AddCookie(cookie)
-	r.Header.Set("X-Katalog", "1")
+	r.Header.Set("X-Videosat", "1")
 	w = httptest.NewRecorder()
 	e.h.ServeHTTP(w, r)
 	assert.Equal(t, 201, w.Code, w.Body.String())
@@ -649,7 +649,7 @@ func TestSearchHistoryCanBeDeleted(t *testing.T) {
 	del := func(path string, header bool) int {
 		r := httptest.NewRequest("DELETE", path, nil)
 		if header {
-			r.Header.Set("X-Katalog", "1")
+			r.Header.Set("X-Videosat", "1")
 		}
 		w := httptest.NewRecorder()
 		e.h.ServeHTTP(w, r)

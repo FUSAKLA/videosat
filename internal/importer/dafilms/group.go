@@ -2,11 +2,11 @@ package dafilms
 
 import (
 	"fmt"
-	"katalog/internal/importer/titles"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"videosat/internal/importer/titles"
 )
 
 // The catalog structures are shared with the other sources.

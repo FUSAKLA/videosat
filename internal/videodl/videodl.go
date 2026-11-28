@@ -23,7 +23,7 @@ import (
 	"syscall"
 	"time"
 
-	"katalog/internal/db"
+	"videosat/internal/db"
 )
 
 // defaultReserve is the free space always left on the disk.
@@ -49,6 +49,13 @@ type SizeStore interface {
 	LocalSize(ctx context.Context, id, total int64) error
 }
 
+// TrashStore is implemented by a store that knows the stored videos that no longer belong to their title (the link changed) and the
+// videos still being downloaded; the downloader then deletes the old files and the unfinished parts nothing will resume.
+type TrashStore interface {
+	TakeTrash(ctx context.Context) ([]string, error)
+	ActiveLocalIDs(ctx context.Context) (map[int64]bool, error)
+}
+
 // Service downloads the queued videos, one at a time.
 type Service struct {
 	Store    Store
@@ -56,7 +63,7 @@ type Service struct {
 	MaxBytes int64  // 0 = no limit besides the free space
 	Client   *http.Client
 	Log      *slog.Logger
-	// Hosts are the sites whose pages are searched for a video (default prehraj.to).
+	// Hosts are the sites whose pages are searched for a video (default prehraj.to and prehrajto.cz, the same service).
 	Hosts []string
 	// Pause is the wait between two videos (default 5 s).
 	Pause time.Duration
@@ -101,6 +108,9 @@ func (s *Service) Remove(files []string) error {
 		if err := os.Remove(s.Path(f)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
+		if err := RemoveThumbs(s.Dir, f); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -138,6 +148,7 @@ func (s *Service) Start(ctx context.Context) {
 				return
 			}
 		}
+		s.cleanup(ctx)
 		v, err := s.Store.NextLocal(ctx)
 		if errors.Is(err, db.ErrNotFound) {
 			select {
@@ -154,6 +165,39 @@ func (s *Service) Start(ctx context.Context) {
 		}
 		s.Run(ctx, v)
 		sleep(ctx, s.Pause)
+	}
+}
+
+// cleanup deletes the videos of the trash and the unfinished parts of videos that are not in the queue any more (the link changed, the
+// download was switched off).
+func (s *Service) cleanup(ctx context.Context) {
+	ts, ok := s.Store.(TrashStore)
+	if !ok {
+		return
+	}
+	files, err := ts.TakeTrash(ctx)
+	if err != nil {
+		s.Log.Warn("reading the trash of the videos", "err", err)
+	}
+	for _, f := range files {
+		if f == "" || f != filepath.Base(f) || strings.HasPrefix(f, ".") {
+			continue // only a name of a file in the video directory
+		}
+		if err := os.Remove(s.Path(f)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.Log.Warn("deleting an old video", "file", f, "err", err)
+		}
+	}
+	active, err := ts.ActiveLocalIDs(ctx)
+	if err != nil {
+		return
+	}
+	parts, _ := os.ReadDir(filepath.Join(s.Dir, ".part"))
+	for _, p := range parts {
+		id, err := strconv.ParseInt(p.Name(), 10, 64)
+		if err != nil || active[id] {
+			continue
+		}
+		_ = os.Remove(filepath.Join(s.Dir, ".part", p.Name()))
 	}
 }
 
@@ -199,7 +243,7 @@ func (s *Service) probeSize(ctx context.Context, page string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) katalog-agent")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) videosat-agent")
 	req.Header.Set("Range", "bytes=0-0")
 	resp, err := s.Client.Do(req)
 	if err != nil {
@@ -250,7 +294,7 @@ func (s *Service) init() {
 		s.Client = &http.Client{CheckRedirect: httpsOnly} // no overall timeout: a film takes long
 	}
 	if len(s.Hosts) == 0 {
-		s.Hosts = []string{"prehraj.to"}
+		s.Hosts = []string{"prehraj.to", "prehrajto.cz"}
 	}
 	if s.Pause == 0 {
 		s.Pause = 5 * time.Second

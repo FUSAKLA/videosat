@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"katalog/internal/importer/prehraj"
-	"katalog/internal/model"
+	"videosat/internal/importer/prehraj"
+	"videosat/internal/model"
 )
 
 // ImageStore is what a sink offers for replacing images (StoreSink does); without it a rescan only checks the links.
@@ -56,29 +56,44 @@ type RescanOptions struct {
 type rescanState struct {
 	mu        sync.Mutex
 	status    RescanStatus
-	refreshed map[string]bool // "t<title id>" / "e<episode id>": the images were renewed already
-	path      string
+	refreshed map[string]bool // "t<title id>" / "e<episode id>": the images were renewed already (older runs, before links were kept)
+	// refreshedFrom is the link the images of a title or an episode were renewed from: a new link (a switch to prehraj.to, an edit)
+	// gets its images renewed again
+	refreshedFrom map[string]string
+	path          string
 }
 
 func loadRescan(path string) *rescanState {
-	r := &rescanState{path: path, refreshed: map[string]bool{}}
+	r := &rescanState{path: path, refreshed: map[string]bool{}, refreshedFrom: map[string]string{}}
 	var f struct {
-		Finished  time.Time       `json:"finished"`
-		Broken    []BrokenLink    `json:"broken"`
-		Refreshed map[string]bool `json:"refreshed"`
+		Finished      time.Time         `json:"finished"`
+		Broken        []BrokenLink      `json:"broken"`
+		Refreshed     map[string]bool   `json:"refreshed"`
+		RefreshedFrom map[string]string `json:"refreshed_from"`
 	}
 	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &f) == nil {
 		r.status.Finished, r.status.Broken = f.Finished, f.Broken
 		if f.Refreshed != nil {
 			r.refreshed = f.Refreshed
 		}
+		if f.RefreshedFrom != nil {
+			r.refreshedFrom = f.RefreshedFrom
+		}
 	}
 	return r
 }
 
+// imagesDone tells whether the images of the item were renewed from its current link. The caller holds the lock.
+func (r *rescanState) imagesDone(key, link string) bool {
+	if from, ok := r.refreshedFrom[key]; ok {
+		return from == link
+	}
+	return r.refreshed[key] // a run from before the links were kept: taken as done
+}
+
 // save writes the result to disk; the caller holds the lock.
 func (r *rescanState) save() {
-	b, err := json.MarshalIndent(map[string]any{"finished": r.status.Finished, "broken": r.status.Broken, "refreshed": r.refreshed}, "", " ")
+	b, err := json.MarshalIndent(map[string]any{"finished": r.status.Finished, "broken": r.status.Broken, "refreshed": r.refreshed, "refreshed_from": r.refreshedFrom}, "", " ")
 	if err == nil {
 		_ = os.WriteFile(r.path, b, 0o644)
 	}
@@ -110,7 +125,7 @@ func (s *Service) StartRescan(o RescanOptions) bool {
 	}
 	first := "links"
 	if !o.Links {
-		first = map[bool]string{true: "images", false: "metadata"}[o.Images]
+		first = map[bool]string{true: "metadata", false: "images"}[o.Metadata]
 	}
 	s.rescan.update(func(st *RescanStatus) { st.Running, st.Done, st.Total, st.Refreshed, st.Phase = true, 0, 0, 0, first })
 	go func() {
@@ -127,6 +142,14 @@ type scanItem struct {
 	ep     *model.Episode
 	season int
 	url    string
+}
+
+// lacksImage tells that the title (or the episode) has no poster or no preview of its own: once renewed is not enough then.
+func (it scanItem) lacksImage() bool {
+	if it.ep != nil {
+		return !hasText(it.ep.PosterFile) || !hasText(it.ep.PreviewFile)
+	}
+	return !hasText(it.title.PosterFile) || !hasText(it.title.PreviewFile)
 }
 
 func (it scanItem) key() string {
@@ -173,13 +196,6 @@ func (s *Service) runRescan(ctx context.Context, o RescanOptions) {
 	if ctx.Err() != nil {
 		return
 	}
-	if o.Images {
-		s.rescan.update(func(st *RescanStatus) { st.Phase = "images" })
-		s.refreshImages(ctx, items, bad)
-		if s.p.tmdb.Load() != nil {
-			s.refreshBackdrops(ctx, scope)
-		}
-	}
 	if o.Metadata {
 		s.rescan.update(func(st *RescanStatus) { st.Phase, st.Done, st.Total = "metadata", 0, len(scope) })
 		s.fillFromCSFD(ctx, scope) // ČSFD first, TMDB completes what is still missing
@@ -187,6 +203,19 @@ func (s *Service) runRescan(ctx context.Context, o RescanOptions) {
 			s.lookUpTitles(ctx, scope)
 		}
 		s.fillEpisodeNames(ctx, scope)
+		s.fillResolutionsOf(ctx, scope)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if o.Images {
+		s.rescan.update(func(st *RescanStatus) { st.Phase = "images" })
+		// the sharp poster first: a snapshot is made only for the titles that get none (no work on a poster that is replaced at once)
+		if s.p.tmdb.Load() != nil || s.p.csfd != nil || s.snapshot != nil { // TMDB first, the page on ČSFD for the titles it does not know
+			s.refreshBackdrops(ctx, scope)
+		}
+		s.refreshImages(ctx, items, bad)
+		s.refreshStoredPreviews(ctx, scope)
 	}
 }
 
@@ -205,7 +234,7 @@ func (s *Service) checkLinks(ctx context.Context, o RescanOptions, scope []model
 			broken = append(broken, BrokenLink{TitleID: it.title.ID, Title: it.title.Name, Where: it.where(), URL: it.url, Reason: reason})
 			bad[it.key()] = true
 			s.log.Warnf("rescan: %s (%s): %s", it.title.Name, it.where(), reason)
-			noteFail(ctx, "%s: %s (%s)", it.where(), it.url, reason)
+			noteReview(ctx, "%s: %s (%s)", it.where(), it.url, reason) // a dead link needs a look of the owner, it is not a failure of the task
 		}
 		s.rescan.update(func(st *RescanStatus) { st.Done++ })
 	}
@@ -241,8 +270,10 @@ func (s *Service) checkLink(ctx context.Context, h *http.Client, link string) (b
 	}
 	host := strings.ToLower(u.Hostname())
 	switch {
-	case host == "prehraj.to" || strings.HasSuffix(host, ".prehraj.to"):
-		st, err := s.p.ph.Probe(link)
+	case model.IsPrehrajHost(host):
+		var st int
+		var err error
+		s.p.withPrehraj(false, func(c *prehraj.Client) { st, err = c.Probe(link) })
 		if err != nil {
 			s.log.Warnf("rescan: %s: %v", link, err)
 			return false, ""
@@ -288,16 +319,20 @@ func (s *Service) refreshImages(ctx context.Context, items []scanItem, bad map[s
 	var todo []scanItem
 	for _, it := range items {
 		s.rescan.mu.Lock()
-		done := s.rescan.refreshed[it.key()]
+		done := s.rescan.imagesDone(it.key(), it.url)
 		s.rescan.mu.Unlock()
-		if !done && !bad[it.key()] && prehraj.ThumbURL(it.url) != "" {
+		if (!done || it.lacksImage()) && !bad[it.key()] && prehraj.ThumbURL(it.url) != "" { // an image that is still missing is tried again
 			todo = append(todo, it)
 		}
 	}
 	s.log.Infof("rescan: renewing the images of %d items", len(todo))
 	s.rescan.update(func(st *RescanStatus) { st.Phase, st.Done, st.Total = "images", 0, len(todo) })
-	dir := filepath.Join(s.dir, "rescan")
-	defer os.RemoveAll(dir)
+	dir, cleanup, err := s.workDir()
+	if err != nil {
+		s.log.Errorf("rescan: %v", err)
+		return
+	}
+	defer cleanup()
 	for _, it := range todo {
 		if ctx.Err() != nil {
 			return
@@ -309,6 +344,19 @@ func (s *Service) refreshImages(ctx context.Context, items []scanItem, bad map[s
 }
 
 func (s *Service) refreshOne(ctx context.Context, store ImageStore, widths map[string]int, dir string, it scanItem) {
+	if cur, err := s.p.sink.Get(ctx, it.title.ID); err == nil { // the poster may have changed since the scope was read (a sharp one from TMDB)
+		it.title = cur
+		if it.ep != nil {
+			for _, se := range cur.Seasons {
+				for i := range se.Episodes {
+					if se.Episodes[i].ID == it.ep.ID {
+						e := se.Episodes[i]
+						it.ep = &e
+					}
+				}
+			}
+		}
+	}
 	var oldPoster, oldPreview *string
 	id := 1_500_000_000 + int(it.title.ID)
 	if it.ep != nil {
@@ -369,7 +417,21 @@ func (s *Service) refreshOne(ctx context.Context, store ImageStore, widths map[s
 	store.DropMedia(ctx, replaced...)
 	s.rescan.mu.Lock()
 	s.rescan.refreshed[it.key()] = true
+	s.rescan.refreshedFrom[it.key()] = it.url
 	s.rescan.status.Refreshed++
 	s.rescan.save()
 	s.rescan.mu.Unlock()
+}
+
+// workDir makes a directory for one run of the images and the function that removes it. The tasks of a title run several at a time, so
+// they must not share one directory: the end of one run would remove the files another one is just writing ("mkdir …: no such file").
+func (s *Service) workDir() (dir string, cleanup func(), err error) {
+	base := filepath.Join(s.dir, "rescan")
+	if err = os.MkdirAll(base, 0o755); err != nil {
+		return "", nil, err
+	}
+	if dir, err = os.MkdirTemp(base, "run-"); err != nil {
+		return "", nil, err
+	}
+	return dir, func() { _ = os.RemoveAll(dir) }, nil
 }

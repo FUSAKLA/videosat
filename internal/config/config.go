@@ -28,6 +28,16 @@ type Config struct {
 	MaxBackgroundUploadBytes int64
 	// ImportEnabled turns on the importer of the administration (it fills the catalog from the wanted list).
 	ImportEnabled bool
+
+	// TLSCert and TLSKey are the files of the certificate and its key: with both the server speaks https (a browser installs the page as an
+	// application in its own window, without the address bar, only from https or localhost).
+	TLSCert, TLSKey string
+	// TLSAddr is the address of https (default :443): it listens only when the certificate is there, Addr stays plain http.
+	TLSAddr string
+	// TLSSelfSigned makes the server a self-signed certificate of its own in the data directory when no certificate is given (TLSHosts: the
+	// names and addresses in it, empty = the machine and its addresses).
+	TLSSelfSigned bool
+	TLSHosts      string
 	// TMDBKey is the key to The Movie Database (v3 key or v4 token); with it the importer looks up the directors.
 	TMDBKey string
 	// VideoDir is the directory for locally stored videos; empty switches the downloading off.
@@ -53,6 +63,7 @@ type Config struct {
 	PrehrajDelay, DAFilmsDelay time.Duration
 	ImportWorkers              int
 	CatalogRefresh             time.Duration
+	LinkCheckEvery             time.Duration // how often the links of the whole catalog are checked by themselves (0 = never)
 
 	// Login: the failed attempts per address within the window, the lifetime of a login.
 	LoginMaxFailures int
@@ -105,35 +116,40 @@ func Load(getenv func(string) string, requireSecrets bool) (*Config, error) {
 		return b
 	}
 	c := &Config{
-		Addr:                     str("KATALOG_ADDR", ":8080"),
-		DataDir:                  str("KATALOG_DATA_DIR", "/var/lib/katalog"),
-		AdminPIN:                 getenv("KATALOG_ADMIN_PIN"),
-		APIToken:                 getenv("KATALOG_API_TOKEN"),
-		MaxPosterBytes:           num("KATALOG_MAX_POSTER_BYTES", 1<<20),
-		MaxPosterPx:              int(num("KATALOG_MAX_POSTER_PX", 1200)),
-		MaxPreviewBytes:          num("KATALOG_MAX_PREVIEW_BYTES", 1536<<10),
-		MaxPreviewPx:             int(num("KATALOG_MAX_PREVIEW_PX", 480)),
-		MaxBackgroundBytes:       num("KATALOG_MAX_BACKGROUND_BYTES", 2<<20),
-		MaxBackgroundPx:          int(num("KATALOG_MAX_BACKGROUND_PX", 1920)),
-		MaxBackgroundUploadBytes: num("KATALOG_MAX_BACKGROUND_UPLOAD_BYTES", 20<<20),
-		ImportEnabled:            flag("KATALOG_IMPORT", true),
-		TMDBKey:                  strings.TrimSpace(getenv("KATALOG_TMDB_KEY")),
-		VideoDir:                 strings.TrimSpace(getenv("KATALOG_VIDEO_DIR")),
-		Stream:                   flag("KATALOG_STREAM", true),
+		Addr:                     str("VIDEOSAT_ADDR", ":8080"),
+		TLSAddr:                  str("VIDEOSAT_TLS_ADDR", ":443"),
+		TLSCert:                  strings.TrimSpace(getenv("VIDEOSAT_TLS_CERT")),
+		TLSKey:                   strings.TrimSpace(getenv("VIDEOSAT_TLS_KEY")),
+		TLSSelfSigned:            flag("VIDEOSAT_TLS_SELF_SIGNED", false),
+		TLSHosts:                 strings.TrimSpace(getenv("VIDEOSAT_TLS_HOSTS")),
+		DataDir:                  str("VIDEOSAT_DATA_DIR", "/var/lib/videosat"),
+		AdminPIN:                 getenv("VIDEOSAT_ADMIN_PIN"),
+		APIToken:                 getenv("VIDEOSAT_API_TOKEN"),
+		MaxPosterBytes:           num("VIDEOSAT_MAX_POSTER_BYTES", 1<<20),
+		MaxPosterPx:              int(num("VIDEOSAT_MAX_POSTER_PX", 1200)),
+		MaxPreviewBytes:          num("VIDEOSAT_MAX_PREVIEW_BYTES", 1536<<10),
+		MaxPreviewPx:             int(num("VIDEOSAT_MAX_PREVIEW_PX", 480)),
+		MaxBackgroundBytes:       num("VIDEOSAT_MAX_BACKGROUND_BYTES", 2<<20),
+		MaxBackgroundPx:          int(num("VIDEOSAT_MAX_BACKGROUND_PX", 1920)),
+		MaxBackgroundUploadBytes: num("VIDEOSAT_MAX_BACKGROUND_UPLOAD_BYTES", 20<<20),
+		ImportEnabled:            flag("VIDEOSAT_IMPORT", true),
+		TMDBKey:                  strings.TrimSpace(getenv("VIDEOSAT_TMDB_KEY")),
+		VideoDir:                 strings.TrimSpace(getenv("VIDEOSAT_VIDEO_DIR")),
+		Stream:                   flag("VIDEOSAT_STREAM", true),
 
 		PauseOnPlay: true,
 		VideoPause:  5 * time.Second, VideoReserveBytes: 1 << 30,
 		HTTPHeaderTimeout: 10 * time.Second, HTTPReadTimeout: 30 * time.Second, HTTPWriteTimeout: 30 * time.Second, HTTPIdleTimeout: 60 * time.Second,
 		TaskWorkersImages: 2, TaskWorkersMetadata: 2, TaskWorkersLinks: 1, TaskWorkersPrehraj: 1, TaskWorkersImport: 4,
-		PrehrajDelay: time.Second, DAFilmsDelay: 1500 * time.Millisecond, ImportWorkers: 2, CatalogRefresh: 30 * time.Second,
+		PrehrajDelay: time.Second, DAFilmsDelay: 1500 * time.Millisecond, ImportWorkers: 2, CatalogRefresh: 30 * time.Second, LinkCheckEvery: 24 * time.Hour,
 		LoginMaxFailures: 5, LoginWindow: 15 * time.Minute, SessionTTL: 30 * 24 * time.Hour,
 	}
-	if getenv("KATALOG_VIDEO_MAX_GB") != "" {
-		c.VideoMaxBytes = num("KATALOG_VIDEO_MAX_GB", 0) << 30
+	if getenv("VIDEOSAT_VIDEO_MAX_GB") != "" {
+		c.VideoMaxBytes = num("VIDEOSAT_VIDEO_MAX_GB", 0) << 30
 	}
 	// The PIN and the token are optional: without them the first visit of the administration sets them (/admin/setup).
 	if requireSecrets && c.APIToken != "" && len(c.APIToken) < minTokenLen {
-		errs = append(errs, fmt.Errorf("KATALOG_API_TOKEN must have at least %d characters (or leave it empty and generate the token in the administration)", minTokenLen))
+		errs = append(errs, fmt.Errorf("VIDEOSAT_API_TOKEN must have at least %d characters (or leave it empty and generate the token in the administration)", minTokenLen))
 	}
 	return c, errors.Join(errs...)
 }

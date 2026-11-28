@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"katalog/internal/auth"
-	"katalog/internal/db"
+	"videosat/internal/auth"
+	"videosat/internal/db"
 )
 
 type setupPageData struct {
@@ -66,7 +66,7 @@ func (p *Pages) setupSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
 		return
 	}
-	http.SetCookie(w, p.Auth.Cookie(id))
+	http.SetCookie(w, auth.Secure(p.Auth.Cookie(id), r))
 	if p.Auth.HasToken() {
 		http.Redirect(w, r, "/admin/titles", http.StatusSeeOther)
 		return

@@ -23,7 +23,7 @@ func (s *Resolver) allowedHost(host string) bool {
 	host = strings.TrimPrefix(strings.ToLower(host), "www.")
 	hosts := s.Hosts
 	if len(hosts) == 0 {
-		hosts = []string{"prehraj.to"}
+		hosts = []string{"prehraj.to", "prehrajto.cz"}
 	}
 	for _, h := range hosts {
 		if host == h {
@@ -38,7 +38,7 @@ func (s *Resolver) get(ctx context.Context, u string, rangeFrom int64) (*http.Re
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) katalog-agent")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) videosat-agent")
 	if rangeFrom > 0 {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(rangeFrom, 10)+"-")
 	}

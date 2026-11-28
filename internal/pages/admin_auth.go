@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"katalog/internal/auth"
+	"videosat/internal/auth"
 )
 
 func itoa(i int64) string { return strconv.FormatInt(i, 10) }
@@ -40,7 +40,7 @@ func (p *Pages) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	id, err := p.Auth.Login(auth.ClientIP(r), r.PostFormValue("pin"))
 	switch {
 	case err == nil:
-		http.SetCookie(w, p.Auth.Cookie(id))
+		http.SetCookie(w, auth.Secure(p.Auth.Cookie(id), r))
 		http.Redirect(w, r, "/admin/titles", http.StatusSeeOther)
 	case errors.Is(err, auth.ErrRateLimited):
 		p.render(w, http.StatusTooManyRequests, "admin_login.html", loginPageData{adminBase: adminBase{Title: "Přihlášení", Theme: p.Catalog.Settings().Theme}, Message: "Příliš mnoho pokusů, zkus to později"})
@@ -54,6 +54,6 @@ func (p *Pages) loginSubmit(w http.ResponseWriter, r *http.Request) {
 
 func (p *Pages) logout(w http.ResponseWriter, r *http.Request, sid string) {
 	p.Auth.Logout(sid)
-	http.SetCookie(w, auth.ClearCookie())
+	http.SetCookie(w, auth.Secure(auth.ClearCookie(), r))
 	http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
 }

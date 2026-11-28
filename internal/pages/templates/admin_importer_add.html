@@ -1,4 +1,5 @@
 {{define "content"}}<h1>{{if .Editing}}Upravit položku{{else}}Přidat titul{{end}}</h1>
+{{if .MadeTitle}}<p class="hint">Tahle položka už založila titul „{{.MadeTitle}}“. Po uložení se import spustí znovu od začátku a ten titul se smaže (pokud ho nechceš ztratit, zamkni ho v jeho formuláři).</p>{{end}}
 {{if not .Editing}}{{if .Advanced}}{{template "addtabs" "advanced"}}{{else}}{{template "addtabs" "quick"}}{{end}}{{end}}
 {{if not .Advanced}}
 <form method="post" action="/admin/importer/quick">{{template "csrf" .CSRF}}
@@ -35,7 +36,7 @@
 <label class="field"><span class="label">Popis</span><textarea name="desc" rows="2">{{.Form.Desc}}</textarea></label>
 <label class="check"><input type="checkbox" name="dub"{{if .Form.Dub}} checked{{end}}> Upřednostnit a označit jako dabing</label>
 <ul class="hint"><li>U filmů zadej rok a nejmenší délku, jinak se může spárovat krátký film stejného jména.</li><li>Seriál vznikne, jen když se najde víc dílů.</li></ul>
-<div class="actions"><button class="btn primary" type="submit">Uložit</button>{{if .Editing}}<a class="btn" href="/admin/importer">Zrušit</a><a class="btn danger push" href="/admin/importer/delete?key={{.Form.OldKey}}">Odebrat z fronty</a>{{end}}</div>
+<div class="actions"><button class="btn primary" type="submit">Uložit</button>{{if .Editing}}<a class="btn" href="/admin/importer">Zrušit</a><a class="btn danger push" href="/admin/importer/delete?key={{.Form.OldKey}}" title="Odebere položku z fronty; titul v katalogu zůstane beze změny">Odebrat z fronty</a>{{end}}</div>
 </form>
 
 <h2>Seznam jako YAML</h2>

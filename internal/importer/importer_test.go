@@ -7,17 +7,19 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"katalog/internal/db"
-	"katalog/internal/importer/prehraj"
-	"katalog/internal/importer/titles"
-	"katalog/internal/importer/tmdb"
-	"katalog/internal/model"
+	"videosat/internal/db"
+	"videosat/internal/importer/firecrawl"
+	"videosat/internal/importer/prehraj"
+	"videosat/internal/importer/titles"
+	"videosat/internal/importer/tmdb"
+	"videosat/internal/model"
 )
 
 func film(name string) Wanted { return Wanted{Want: prehraj.Want{Name: name, Kind: "film"}} }
@@ -87,11 +89,21 @@ func (f *fakeSink) Fill(_ context.Context, have model.Title, _ titles.Title, _ *
 	return []string{"poster"}, f.fillErr
 }
 
-func newTestPipeline(t *testing.T, sink Sink) (*Pipeline, *State) {
+func newTestPipeline(t *testing.T, sink Sink) (*Pipeline, struct{}) {
 	t.Helper()
 	dir := t.TempDir()
-	state := newState()
-	return NewPipeline(Config{Dir: dir}, sink, state, NewLog(10, nil)), state
+	return NewPipeline(Config{Dir: dir}, sink, NewLog(10, nil)), struct{}{}
+}
+
+// runJob drives the import stage with one found title, as if the search had just handed it over, and returns the outcome.
+func runJob(p *Pipeline, j job) Outcome {
+	ch := p.watch(j.w.Key())
+	p.waitMu.Lock()
+	p.inflight[j.w.Key()] = true
+	p.waitMu.Unlock()
+	p.pending.Add(1)
+	p.importJob(j)
+	return <-ch
 }
 
 func TestImportJobSetsTheStateFromTheCatalogAnswer(t *testing.T) {
@@ -101,18 +113,14 @@ func TestImportJobSetsTheStateFromTheCatalogAnswer(t *testing.T) {
 		wantStatus string
 	}{
 		{"created", nil, statusDone},
-		{"duplicate link", ErrDuplicate, statusDuplicate},
+		{"duplicate link of an unknown title", ErrDuplicate, statusError},
+		{"duplicate link of a title in the catalog", &DuplicateError{ID: 5, Name: "Other name"}, statusDone},
 		{"store error", errors.New("disk full"), statusError},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p, state := newTestPipeline(t, &fakeSink{createErr: tt.createErr})
-			w := film("Film")
-			state.Register(w, false)
-			p.pending.Add(1)
-			p.importJob(job{w: w, source: sourcePrehraj, title: titles.Title{Type: "film", Name: "Film", URL: "https://prehraj.to/x/1"}})
-
-			got := state.Entries()[0]
+			p, _ := newTestPipeline(t, &fakeSink{createErr: tt.createErr, catalog: []model.Title{{ID: 5, Type: model.TypeFilm, Name: "Other name"}}})
+			got := runJob(p, job{w: film("Film"), source: sourcePrehraj, title: titles.Title{Type: "film", Name: "Film", URL: "https://prehraj.to/x/1"}})
 			assert.Equal(t, tt.wantStatus, got.Status, got.Detail)
 			assert.FileExists(t, filepath.Join(p.cfg.Dir, "titles", "film.json"), "the title is saved on disk before it is stored")
 		})
@@ -121,14 +129,9 @@ func TestImportJobSetsTheStateFromTheCatalogAnswer(t *testing.T) {
 
 func TestImportJobCompletesATitleThatIsAlreadyInTheCatalog(t *testing.T) {
 	sink := &fakeSink{catalog: []model.Title{{ID: 7, Type: model.TypeFilm, Name: "Film"}}}
-	p, state := newTestPipeline(t, sink)
-	w := film("Film")
-	state.Register(w, false)
+	p, _ := newTestPipeline(t, sink)
 	p.catalog.Refresh(context.Background())
-	p.pending.Add(1)
-	p.importJob(job{w: w, source: sourcePrehraj, title: titles.Title{Type: "film", Name: "Film"}})
-
-	got := state.Entries()[0]
+	got := runJob(p, job{w: film("Film"), source: sourcePrehraj, title: titles.Title{Type: "film", Name: "Film"}})
 	assert.Equal(t, statusDone, got.Status)
 	assert.Equal(t, int64(7), got.TitleID)
 	assert.Equal(t, []int64{7}, sink.filled, "an existing title is completed, not created again")
@@ -136,13 +139,13 @@ func TestImportJobCompletesATitleThatIsAlreadyInTheCatalog(t *testing.T) {
 }
 
 func TestEnqueueIgnoresAnEntryThatIsBeingWorkedOn(t *testing.T) {
-	p, state := newTestPipeline(t, &fakeSink{})
+	p, _ := newTestPipeline(t, &fakeSink{})
 	w := Wanted{Want: prehraj.Want{Name: "Film", Kind: "film"}, Source: sourcePrehraj}
-	assert.True(t, p.Enqueue(w), "a new entry is queued")
-	assert.False(t, p.Enqueue(w) || p.Reprocess(w, false), "an entry in the queue must not be queued twice")
-	state.Update(w.Key(), func(e *Entry) { e.Status = statusDone })
-	assert.False(t, p.Enqueue(w), "a finished entry is skipped by a normal run")
-	assert.True(t, p.Reprocess(w, true), "a finished entry can be processed again on request")
+	assert.True(t, p.enqueue(w, false), "a new entry is queued")
+	assert.False(t, p.enqueue(w, true), "an entry in the stages must not be queued twice")
+	p.finish(w, Outcome{Status: statusDone})
+	p.finish(w, Outcome{Status: statusError}) // a second end does nothing
+	assert.True(t, p.enqueue(w, true), "a finished entry can be processed again")
 }
 
 func TestSameTitle(t *testing.T) {
@@ -306,4 +309,140 @@ func TestApplyTMDBShowKeepsABigSeasonTMDBDoesNotKnow(t *testing.T) {
 	j := job{title: titles.Title{Type: model.TypeSeries, Seasons: []titles.Season{{Number: 1, Episodes: eps[:5]}, {Number: 2, Episodes: eps}}}}
 	applyShow(&j, "TMDB", map[int]int{1: 40}, nil) // TMDB keeps the whole series in one season
 	assert.Len(t, j.title.Seasons, 2)
+}
+
+func TestRenumberAbsolute(t *testing.T) {
+	mk := func(nums ...int) *titles.Title {
+		var eps []titles.Episode
+		for _, n := range nums {
+			eps = append(eps, titles.Episode{Number: n, Name: "x", URL: "u"})
+		}
+		return &titles.Title{Seasons: []titles.Season{{Number: 1, Episodes: eps}}}
+	}
+	tt := mk(1, 13, 14, 26, 34, 39)
+	require.True(t, renumberAbsolute(tt, map[int]int{1: 13, 2: 13, 3: 13}))
+	require.Len(t, tt.Seasons, 3)
+	assert.Equal(t, 1, tt.Seasons[1].Episodes[0].Number, "14 is the first of season 2")
+	assert.Equal(t, 13, tt.Seasons[1].Episodes[1].Number)
+	assert.Equal(t, 8, tt.Seasons[2].Episodes[0].Number, "34 is the 8th of season 3")
+	assert.False(t, renumberAbsolute(mk(1, 2, 70), map[int]int{1: 32, 2: 77}), "the total is far above the highest number")
+	assert.False(t, renumberAbsolute(mk(1, 2, 3), map[int]int{1: 13, 2: 13}), "nothing above the first season")
+	assert.False(t, renumberAbsolute(mk(1, 40), map[int]int{1: 40}), "one season only")
+}
+
+func TestWebSearchSuggestsPagesOnPrehrajWhenTheSiteFoundNothing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"success":true,"data":{"web":[{"url":"https://prehrajto.cz/dasenka-e01/1","title":"E01"},{"url":"https://example.org/x","title":"other"},{"url":"https://prehrajto.cz/hledej/d","title":"search"}]}}`))
+	}))
+	defer srv.Close()
+	p, _ := newTestPipeline(t, &fakeSink{})
+	w := Wanted{Want: prehraj.Want{Name: "Dášeňka", Kind: "series"}}
+	assert.Empty(t, p.suggest(w), "without a key there is no web search")
+	p.fc.Store(&firecrawl.Client{Key: "k", Base: srv.URL, HTTP: srv.Client()})
+	assert.Equal(t, "; web search: https://prehrajto.cz/dasenka-e01/1", p.suggest(w), "only the pages on prehraj.to, not its search pages")
+}
+
+func TestWebSearchKeepsTheLimitOfFirecrawlAndBacksOffAfterARefusal(t *testing.T) {
+	calls, refuse := 0, false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if refuse {
+			w.Header().Set("Retry-After", "45")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"data":{"web":[{"url":"https://prehraj.to/a/aaaaaaaaaaaa"}]}}`))
+	}))
+	defer srv.Close()
+	p, _ := newTestPipeline(t, &fakeSink{})
+	p.ctx = context.Background()
+	p.fc.Store(&firecrawl.Client{Key: "k", Base: srv.URL, HTTP: srv.Client()})
+	for i := 0; i < webPerMinute; i++ {
+		require.Len(t, p.webPages("krtek"), 1)
+	}
+	p.fcMu.Lock()
+	for i := range p.fcSent { // the slots are taken a while ago: the next one is far away
+		p.fcSent[i] = time.Now().Add(-10 * time.Second)
+	}
+	p.fcMu.Unlock()
+	assert.Empty(t, p.webPages("krtek"), "no slot near: not waited for, the search goes to prehraj.to")
+	assert.Equal(t, webPerMinute, calls, "the limit of Firecrawl is kept up front")
+
+	p.fcMu.Lock()
+	p.fcSent = nil
+	p.fcMu.Unlock()
+	refuse = true
+	assert.Empty(t, p.webPages("krtek"))
+	assert.Empty(t, p.webPages("krtek"), "after a refusal the web search waits")
+	assert.Equal(t, webPerMinute+1, calls, "not asked again while paused")
+	assert.GreaterOrEqual(t, p.fcPaused.Load(), time.Now().Add(40*time.Second).Unix(), "the Retry-After of Firecrawl is kept")
+}
+
+func TestDebugLinesDoNotPushTheOthersOut(t *testing.T) {
+	l := NewLog(3, nil)
+	l.Infof("one")
+	for i := 0; i < 50; i++ {
+		l.Debugf("request %d", i)
+	}
+	l.Warnf("two")
+	lines := l.Lines()
+	var levels []string
+	for _, x := range lines {
+		if x.Level != LevelDebug {
+			levels = append(levels, x.Text)
+		}
+	}
+	assert.Equal(t, []string{"one", "two"}, levels, "the info and the warning stay")
+	assert.Len(t, lines, 2+debugKeep*3, "the debug lines are kept apart, the newest of them")
+	assert.Equal(t, "two", lines[len(lines)-1].Text, "in the order of time")
+}
+
+func TestLogSinceUsesMemoryWhileItHoldsThePeriod(t *testing.T) {
+	dir := t.TempDir()
+	l, err := OpenLog(filepath.Join(dir, "import.log"), 2, nil)
+	require.NoError(t, err)
+	l.Infof("old")
+	time.Sleep(5 * time.Millisecond)
+	cut := time.Now()
+	l.Infof("one")
+	l.Infof("two")
+	l.Infof("three") // memory keeps two: "old" and "one" are only in the file
+	texts := func(lines []LogLine) (out []string) {
+		for _, x := range lines {
+			out = append(out, x.Text)
+		}
+		return out
+	}
+	mem := l.Lines()
+	assert.Equal(t, []string{"two", "three"}, texts(l.Since(LevelInfo, "", mem[0].At, 0)), "memory holds the period")
+	assert.Equal(t, []string{"one", "two", "three"}, texts(l.Since(LevelInfo, "", cut, 0)), "memory does not hold the period: the file")
+	assert.Equal(t, []string{"old", "one", "two", "three"}, texts(l.Since(LevelInfo, "", time.Time{}, 0)))
+}
+
+func TestTitlesWaitingForTheSearchSayWhereTheyAreInTheLine(t *testing.T) {
+	p, _ := newTestPipeline(t, &fakeSink{})
+	notes := map[string]string{}
+	var mu sync.Mutex
+	p.OnProgress = func(w Wanted, status, detail string, _, _ int) {
+		mu.Lock()
+		notes[w.Name] = status + ": " + detail
+		mu.Unlock()
+	}
+	var ws []Wanted
+	for _, n := range []string{"A", "B", "C"} {
+		w := Wanted{Want: prehraj.Want{Name: n, Kind: "series"}, Source: sourcePrehraj}
+		ws = append(ws, w)
+		p.enqueue(w, false)
+	}
+	assert.Equal(t, "queued: next for the search on prehraj.to", notes["A"])
+	assert.Equal(t, "queued: waits for the search on prehraj.to, 1 before it", notes["B"])
+	assert.Equal(t, "queued: waits for the search on prehraj.to, 2 before it", notes["C"])
+
+	p.phTaken(ws[0]) // A is being searched: the others move up, but the searched one is still before them
+	assert.Equal(t, "queued: waits for the search on prehraj.to, 1 before it", notes["B"])
+	assert.Equal(t, "queued: waits for the search on prehraj.to, 2 before it", notes["C"])
+	p.phTaken(ws[1]) // B is taken: now it is C that has the one being searched before it
+	assert.Equal(t, "queued: waits for the search on prehraj.to, 1 before it", notes["C"])
+	p.phIdle()
+	assert.Equal(t, "queued: next for the search on prehraj.to", notes["C"])
 }

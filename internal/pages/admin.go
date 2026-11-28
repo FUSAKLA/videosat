@@ -4,20 +4,25 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
-	"katalog/internal/auth"
-	"katalog/internal/db"
-	"katalog/internal/media"
-	"katalog/internal/model"
+	"videosat/internal/auth"
+	"videosat/internal/db"
+	"videosat/internal/media"
+	"videosat/internal/model"
 )
 
 // NavItem is an item of the administration navigation.
-type NavItem struct{ Label, Href, Key string }
+type NavItem struct {
+	Label, Href, Key string
+	Badge            int    // a number on the tab (what waits for the owner), 0 = none
+	BadgeTitle       string // what the number means
+}
 
 var adminNav = []NavItem{
-	{"Tituly", "/admin/titles", "titles"},
-	{"Fronta", "/admin/importer", "importer"}, {"Přidat", "/admin/importer/add", "importer-add"}, {"Nastavení", "/admin/settings", "settings"},
+	{Label: "Tituly", Href: "/admin/titles", Key: "titles"},
+	{Label: "Fronta", Href: "/admin/importer", Key: "importer"}, {Label: "Přidat", Href: "/admin/importer/add", Key: "importer-add"}, {Label: "Export / import", Href: "/admin/data", Key: "data"}, {Label: "Nastavení", Href: "/admin/settings", Key: "settings"},
 }
 
 // adminBase is the common base of the administration pages.
@@ -35,7 +40,15 @@ type adminBase struct {
 }
 
 func (p *Pages) base(r *http.Request, sid, title, active string) adminBase {
-	b := adminBase{Title: title, Active: active, Nav: adminNav, CSRF: p.Auth.CSRFToken(sid), Flash: r.URL.Query().Get("ok"), Error: r.URL.Query().Get("err"),
+	nav := slices.Clone(adminNav)
+	if n, hint := p.attention(); n > 0 {
+		for i := range nav {
+			if nav[i].Key == "importer" {
+				nav[i].Badge, nav[i].BadgeTitle = n, hint
+			}
+		}
+	}
+	b := adminBase{Title: title, Active: active, Nav: nav, CSRF: p.Auth.CSRFToken(sid), Flash: r.URL.Query().Get("ok"), Error: r.URL.Query().Get("err"),
 		Background: p.Catalog.Settings().Background != nil, Theme: p.Catalog.Settings().Theme}
 	return b
 }
@@ -43,7 +56,10 @@ func (p *Pages) base(r *http.Request, sid, title, active string) adminBase {
 // adminHandler requires a PIN login (cookie) and, for POST, a valid CSRF token.
 type adminHandler func(w http.ResponseWriter, r *http.Request, sid string)
 
-func (p *Pages) guard(h adminHandler) http.HandlerFunc {
+func (p *Pages) guard(h adminHandler) http.HandlerFunc { return p.guardLimit(0, h) }
+
+// guardLimit is guard for a page that takes a larger upload than the images (the body may be up to maxBody bytes).
+func (p *Pages) guardLimit(maxBody int64, h adminHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if p.Auth.Check(r) != auth.Session && p.Auth.Open() {
 			// the login is switched off: a session is opened for the visitor so that the forms have their CSRF token
@@ -53,7 +69,7 @@ func (p *Pages) guard(h adminHandler) http.HandlerFunc {
 				return
 			}
 			cookie := p.Auth.Cookie(id)
-			http.SetCookie(w, cookie)
+			http.SetCookie(w, auth.Secure(cookie, r))
 			old := r.Cookies() // a stale session cookie must not hide the new one
 			r.Header.Del("Cookie")
 			for _, c := range old {
@@ -73,7 +89,7 @@ func (p *Pages) guard(h adminHandler) http.HandlerFunc {
 		}
 		sid := p.Auth.SessionOf(r)
 		if r.Method == http.MethodPost {
-			limit := p.Cfg.MaxUploadBytes() + formMemory
+			limit := max(p.Cfg.MaxUploadBytes(), maxBody) + formMemory
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			var err error
 			if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
@@ -189,8 +205,16 @@ func (p *Pages) mountAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/rename", p.guard(p.renameDo))
 	mux.HandleFunc("POST /admin/bulk", p.guard(p.bulkPage))
 	mux.HandleFunc("POST /admin/titles/delete", p.guard(p.titlesDelete))
+	mux.HandleFunc("GET /admin/certificate.crt", p.guard(p.certificate))
+	mux.HandleFunc("POST /admin/settings/https", p.guard(p.settingsHTTPS))
+	mux.HandleFunc("GET /admin/titles/{id}/reset-progress", p.guard(p.titleResetConfirm))
+	mux.HandleFunc("POST /admin/titles/{id}/reset-progress", p.guard(p.titleReset))
+	mux.HandleFunc("POST /admin/titles/reset-progress", p.guard(p.titlesReset))
+	mux.HandleFunc("POST /admin/titles/seen", p.guard(p.titlesSeen))
 	mux.HandleFunc("POST /admin/tags/add", p.guard(p.tagAdd))
 	mux.HandleFunc("POST /admin/tags/remove", p.guard(p.tagRemove))
+
+	p.mountExchange(mux)
 
 	mux.HandleFunc("GET /admin/media", p.guard(p.mediaList))
 	mux.HandleFunc("POST /admin/media", p.guard(p.mediaUpload))
@@ -201,6 +225,7 @@ func (p *Pages) mountAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/importer", p.guard(p.importerPage))
 	mux.HandleFunc("GET /admin/importer/add", p.guard(p.importerAddPage))
 	mux.HandleFunc("GET /admin/importer/state.json", p.guard(p.importerState))
+	mux.HandleFunc("GET /admin/importer/log.json", p.guard(p.importerLogJSON))
 	mux.HandleFunc("POST /admin/importer/save", p.guard(p.importerSave))
 	mux.HandleFunc("POST /admin/importer/quick", p.guard(p.importerQuick))
 	mux.HandleFunc("POST /admin/importer/rescan", p.guard(p.importerRescan))
@@ -209,6 +234,10 @@ func (p *Pages) mountAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/importer/tasks/pause", p.guard(p.importerTasksPause))
 	mux.HandleFunc("POST /admin/importer/tasks/retry", p.guard(p.importerTasksRetry))
 	mux.HandleFunc("POST /admin/importer/tasks/dismiss", p.guard(p.importerTasksDismiss))
+	mux.HandleFunc("POST /admin/importer/tasks/accept", p.guard(p.importerTasksAccept))
+	mux.HandleFunc("POST /admin/importer/tasks/discard", p.guard(p.importerTasksDiscard))
+	mux.HandleFunc("POST /admin/importer/tasks/pick", p.guard(p.importerTasksPick))
+	mux.HandleFunc("POST /admin/importer/tasks/top", p.guard(p.importerTasksTop))
 	mux.HandleFunc("POST /admin/importer/yaml", p.guard(p.importerImportYAML))
 	mux.HandleFunc("GET /admin/importer/export.yaml", p.guard(p.importerExportYAML))
 	mux.HandleFunc("GET /admin/downloads", p.guard(p.downloadsPage))
@@ -225,6 +254,7 @@ func (p *Pages) mountAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/settings/reload", p.guard(p.settingsReload))
 	mux.HandleFunc("POST /admin/settings/restart", p.guard(p.settingsRestart))
 	mux.HandleFunc("POST /admin/settings/tmdb", p.guard(p.settingsTMDB))
+	mux.HandleFunc("POST /admin/settings/firecrawl", p.guard(p.settingsFirecrawl))
 	mux.HandleFunc("POST /admin/settings/pin", p.guard(p.settingsPIN))
 	mux.HandleFunc("POST /admin/settings/open", p.guard(p.settingsOpen))
 	mux.HandleFunc("POST /admin/settings/api-open", p.guard(p.settingsAPIOpen))

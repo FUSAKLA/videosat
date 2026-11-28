@@ -5,13 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	ui "katalog/web"
+	ui "videosat/web"
 
-	"katalog/internal/web"
+	"videosat/internal/web"
 )
 
 func TestPWAFilesAreServed(t *testing.T) {
@@ -34,4 +35,14 @@ func TestPWAFilesAreServed(t *testing.T) {
 	sw := get("/sw.js")
 	assert.Equal(t, 200, sw.Code)
 	assert.Contains(t, sw.Header().Get("Content-Type"), "javascript")
+}
+
+func TestTheAppleTouchIconIsAlsoAtTheRoot(t *testing.T) {
+	h := web.Static(http.FS(fstest.MapFS{"icons/apple-touch-icon.png": {Data: []byte("png")}}))
+	for _, p := range []string{"/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/icons/apple-touch-icon.png"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
+		assert.Equal(t, 200, w.Code, p)
+		assert.Equal(t, "png", w.Body.String(), p)
+	}
 }

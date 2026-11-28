@@ -239,6 +239,16 @@ type EpisodeInfo struct {
 // SeasonEpisodes returns the episodes of a season with their Czech names and lengths (episode number -> info). Episodes
 // whose name TMDB only made up ("Epizoda 5", "3. epizoda") are left out.
 func (c *Client) SeasonEpisodes(ctx context.Context, id, season int) (map[int]EpisodeInfo, error) {
+	return c.seasonEpisodes(ctx, id, season, "cs-CZ")
+}
+
+// SeasonEpisodesEnglish is SeasonEpisodes with the English names: what many recordings are named by, so a name of the catalog can be
+// recognized as the English name of its episode (and the number of the episode as the right one).
+func (c *Client) SeasonEpisodesEnglish(ctx context.Context, id, season int) (map[int]EpisodeInfo, error) {
+	return c.seasonEpisodes(ctx, id, season, "en-US")
+}
+
+func (c *Client) seasonEpisodes(ctx context.Context, id, season int, language string) (map[int]EpisodeInfo, error) {
 	var sn struct {
 		Episodes []struct {
 			Number  int    `json:"episode_number"`
@@ -246,7 +256,7 @@ func (c *Client) SeasonEpisodes(ctx context.Context, id, season int) (map[int]Ep
 			Runtime int    `json:"runtime"`
 		} `json:"episodes"`
 	}
-	if err := c.get(ctx, "/tv/"+strconv.Itoa(id)+"/season/"+strconv.Itoa(season), url.Values{"language": {"cs-CZ"}}, &sn); err != nil {
+	if err := c.get(ctx, "/tv/"+strconv.Itoa(id)+"/season/"+strconv.Itoa(season), url.Values{"language": {language}}, &sn); err != nil {
 		return nil, err
 	}
 	out := map[int]EpisodeInfo{}

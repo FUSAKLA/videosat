@@ -57,7 +57,7 @@
 
   function forget(query) {
     var url = '/api/v1/search-history?' + (query === null ? 'all=1' : 'q=' + encodeURIComponent(query));
-    return fetch(url, { method: 'DELETE', headers: { 'X-Katalog': '1' } });
+    return fetch(url, { method: 'DELETE', headers: { 'X-Videosat': '1' } });
   }
 
   // one recent search: the link to search again and a button that removes it from the history
@@ -84,8 +84,7 @@
     a.appendChild(text);
     var del = document.createElement('button');
     del.type = 'button';
-    del.className = 'sg-del';
-    del.textContent = '\u2715'; // ✕
+    del.className = 'sg-del xmark';
     del.title = 'Smazat z historie';
     del.setAttribute('aria-label', 'Smazat z historie: ' + q);
     del.addEventListener('click', function (e) {
@@ -143,8 +142,7 @@
   if (!clear) {
     clear = document.createElement('button');
     clear.type = 'button';
-    clear.className = 'search-clear';
-    clear.textContent = '\u2715'; // ✕
+    clear.className = 'search-clear xmark';
     clear.title = 'Smazat hledání';
     clear.setAttribute('aria-label', 'Smazat hledání');
     clear.hidden = !input.value;

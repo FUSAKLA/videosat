@@ -4,6 +4,7 @@
 package tasks
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -35,14 +37,30 @@ type Task struct {
 	Updated time.Time `json:"updated"`
 	// Attempts counts how many times the task was queued again after it failed (a handler may search harder the next time).
 	Attempts int `json:"attempts,omitempty"`
+	// Auto counts the automatic repeats after a canceled request or a timeout (they are transient, so the task tries again by itself).
+	Auto int `json:"auto,omitempty"`
 	// Payload is what the handler needs besides the key (for example the description of a title to import).
 	Payload json.RawMessage `json:"payload,omitempty"`
+	// TitleID is the title the work ended on (0 when none); Created tells that the work made it, so dropping the task can drop the
+	// title as well. Created stays over the repeats of the task: the title is still the one this task made.
+	TitleID int64 `json:"title_id,omitempty"`
+	Created bool  `json:"created,omitempty"`
+	// Priority puts the task before the ones that wait with a lower one (the owner moved it to the front); then the oldest goes first.
+	Priority int `json:"priority,omitempty"`
+	// Done and Total are the progress of a running task (episodes searched, images fetched); 0 Total = not known.
+	Done  int `json:"done,omitempty"`
+	Total int `json:"total,omitempty"`
+	// Extra is what the handler left for the review (for example the recordings to choose from); it is replaced by every run.
+	Extra json.RawMessage `json:"extra,omitempty"`
 }
 
 // Result is the outcome of a handler. The zero value is a success: the task disappears.
 type Result struct {
-	Err    error  // the work failed
-	Review string // the work finished, but this needs a look (set when Err is nil)
+	Err     error           // the work failed
+	Review  string          // the work finished, but this needs a look (set when Err is nil)
+	TitleID int64           // the title the work ended on (0 when none)
+	Created bool            // the work made the title
+	Extra   json.RawMessage // what the review shows besides the detail (nil for nothing)
 }
 
 // Handler does the work of one kind of task.
@@ -59,6 +77,8 @@ type Manager struct {
 	list    map[string]*Task
 	kinds   map[string]*kind
 	started bool
+	dirty   bool        // changes that are not in the file yet (see saveSoon)
+	timer   *time.Timer // the pending write of the list
 }
 
 // kind is a type of task with its handler and how many of its tasks may run at the same time: work that talks to a site with a
@@ -81,8 +101,15 @@ func New(path string, log *slog.Logger) (*Manager, error) {
 		return nil, err
 	}
 	var items []Task
-	if err := json.Unmarshal(b, &items); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	if len(bytes.TrimSpace(b)) > 0 { // an empty file is an empty list
+		if err := json.Unmarshal(b, &items); err != nil {
+			// the list only keeps what failed and what waits: a broken file is not worth stopping the server, it is put aside
+			if log != nil {
+				log.Warn("the task list is damaged, starting with an empty one", "file", path, "err", err)
+			}
+			_ = os.Rename(path, path+".damaged")
+			items = nil
+		}
 	}
 	for _, t := range items {
 		if t.Status == Running {
@@ -123,7 +150,37 @@ func (m *Manager) signal(kindName string) {
 	}
 }
 
+// saveSoon writes the list a moment later, once for all the changes of that moment: hundreds of tasks are queued and taken one after
+// another, and writing the whole list every time costs more than the work. Run writes it at the end, Flush on demand.
+func (m *Manager) saveSoon() { // the caller holds the lock
+	m.dirty = true
+	if m.timer == nil {
+		m.timer = time.AfterFunc(500*time.Millisecond, func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.timer = nil
+			if m.dirty {
+				m.save()
+			}
+		})
+	}
+}
+
+// Flush writes the changes that are waiting for the next write (the file is then what the list is now).
+func (m *Manager) Flush() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.timer != nil {
+		m.timer.Stop()
+		m.timer = nil
+	}
+	if m.dirty {
+		m.save()
+	}
+}
+
 func (m *Manager) save() { // the caller holds the lock
+	m.dirty = false
 	items := make([]Task, 0, len(m.list))
 	for _, t := range m.list {
 		items = append(items, *t)
@@ -131,7 +188,7 @@ func (m *Manager) save() { // the caller holds the lock
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	b, err := json.MarshalIndent(items, "", " ")
 	if err == nil {
-		err = os.WriteFile(m.path, b, 0o644)
+		err = writeAtomic(m.path, b)
 	}
 	if err != nil && m.Log != nil {
 		m.Log.Warn("saving the task list", "err", err)
@@ -142,6 +199,40 @@ func id(kind, key string) string { return kind + ":" + key }
 
 // ID is the identifier of the task of a kind for a subject (what List, Retry and Dismiss use).
 func ID(kind, key string) string { return id(kind, key) }
+
+// Progress sets the detail and the progress of a task that is running (not saved, like Note).
+func (m *Manager) Progress(tid, detail string, done, total int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t := m.list[tid]; t != nil && t.Status == Running {
+		t.Detail, t.Done, t.Total = detail, done, total
+	}
+}
+
+// Prioritize moves the given tasks that wait (or are paused, which resumes them) before all the others that wait; it returns how many.
+func (m *Manager) Prioritize(ids []string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	top := 0
+	for _, t := range m.list {
+		top = max(top, t.Priority)
+	}
+	n := 0
+	for i := len(ids) - 1; i >= 0; i-- { // the first given ends first
+		t, ok := m.list[ids[i]]
+		if !ok || (t.Status != Queued && t.Status != Paused) {
+			continue
+		}
+		top++
+		t.Priority, t.Status, t.Updated = top, Queued, time.Now()
+		m.signal(t.Kind)
+		n++
+	}
+	if n > 0 {
+		m.save()
+	}
+	return n
+}
 
 // Note sets the detail of a task that is running (what it is doing now); it is not saved, it is only a progress note.
 func (m *Manager) Note(tid, detail string) {
@@ -175,11 +266,16 @@ func (m *Manager) EnqueueWith(kindName, key, label string, payload any) bool {
 	}
 	kind := kindName
 	tid := id(kind, key)
-	if t, ok := m.list[tid]; ok && (t.Status == Queued || t.Status == Running || t.Status == Paused) {
+	old, had := m.list[tid]
+	if had && (old.Status == Queued || old.Status == Running || old.Status == Paused) {
 		return false
 	}
-	m.list[tid] = &Task{ID: tid, Kind: kind, Key: key, Label: label, Status: Queued, Updated: time.Now(), Payload: raw}
-	m.save()
+	nt := &Task{ID: tid, Kind: kind, Key: key, Label: label, Status: Queued, Updated: time.Now(), Payload: raw}
+	if had { // the title a failed task made is still the one of this task
+		nt.TitleID, nt.Created = old.TitleID, old.Created
+	}
+	m.list[tid] = nt
+	m.saveSoon()
 	m.signal(kind)
 	return true
 }
@@ -197,12 +293,47 @@ func (m *Manager) List() []Task {
 		if order[out[i].Status] != order[out[j].Status] {
 			return order[out[i].Status] < order[out[j].Status]
 		}
+		if out[i].Priority != out[j].Priority { // the order they will run in
+			return out[i].Priority > out[j].Priority
+		}
 		if !out[i].Updated.Equal(out[j].Updated) {
 			return out[i].Updated.Before(out[j].Updated)
 		}
 		return out[i].ID < out[j].ID
 	})
 	return out
+}
+
+// Item is a task to queue with EnqueueAll.
+type Item struct {
+	Kind, Key, Label string
+}
+
+// EnqueueAll queues the tasks under one lock and writes the list once (hundreds of titles at a time); it returns how many were new.
+func (m *Manager) EnqueueAll(items []Item) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	woken := map[string]bool{}
+	for _, it := range items {
+		if _, ok := m.kinds[it.Kind]; !ok {
+			continue
+		}
+		tid := id(it.Kind, it.Key)
+		if t, ok := m.list[tid]; ok && (t.Status == Queued || t.Status == Running || t.Status == Paused) {
+			continue
+		}
+		m.list[tid] = &Task{ID: tid, Kind: it.Kind, Key: it.Key, Label: it.Label, Status: Queued, Updated: time.Now()}
+		woken[it.Kind] = true
+		n++
+	}
+	if n > 0 {
+		m.save()
+		for k := range woken {
+			m.signal(k)
+		}
+	}
+	return n
 }
 
 // Retry queues the given tasks again (the failed ones, those that need a look and the paused ones); it returns how many were
@@ -216,7 +347,7 @@ func (m *Manager) Retry(ids []string) int {
 			if t.Status != Paused {
 				t.Attempts++
 			}
-			t.Status, t.Detail, t.Updated = Queued, "", time.Now()
+			t.Status, t.Detail, t.Updated, t.Auto = Queued, "", time.Now(), 0
 			n++
 		}
 	}
@@ -247,6 +378,37 @@ func (m *Manager) Pause(ids []string) int {
 		m.save()
 	}
 	return n
+}
+
+// SetTitle sets the title of a task that is not running (see Task.TitleID); it returns false when there is no such task.
+func (m *Manager) SetTitle(tid string, titleID int64, created bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.list[tid]
+	if !ok || t.Status == Running {
+		return false
+	}
+	t.TitleID, t.Created = titleID, created
+	m.saveSoon()
+	return true
+}
+
+// UpdatePayload replaces the payload of a task that is not running (the owner changed what the task is to do); false when there is
+// no such task.
+func (m *Manager) UpdatePayload(tid string, payload any) bool {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.list[tid]
+	if !ok || t.Status == Running {
+		return false
+	}
+	t.Payload = b
+	m.saveSoon()
+	return true
 }
 
 // Get returns a copy of the task.
@@ -295,7 +457,10 @@ func (m *Manager) next(kindName string) (Task, Handler, bool) {
 	defer m.mu.Unlock()
 	var best *Task
 	for _, t := range m.list {
-		if t.Kind == kindName && t.Status == Queued && (best == nil || t.Updated.Before(best.Updated) || (t.Updated.Equal(best.Updated) && t.ID < best.ID)) {
+		if t.Kind != kindName || t.Status != Queued {
+			continue
+		}
+		if best == nil || t.Priority > best.Priority || t.Priority == best.Priority && (t.Updated.Before(best.Updated) || (t.Updated.Equal(best.Updated) && t.ID < best.ID)) {
 			best = t
 		}
 	}
@@ -303,11 +468,27 @@ func (m *Manager) next(kindName string) (Task, Handler, bool) {
 		return Task{}, nil, false
 	}
 	best.Status, best.Updated = Running, time.Now()
-	m.save()
+	m.saveSoon()
 	return *best, m.kinds[kindName].h, true
 }
 
-func (m *Manager) finish(t Task, r Result) {
+// maxAuto is how many times a task is repeated by itself after a canceled request or a timeout before it counts as failed.
+const maxAuto = 3
+
+// transient tells that the error is a canceled request or a timeout: nothing is wrong with the task itself.
+func transient(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	msg := err.Error() // the handlers often keep only the text of the error
+	return strings.Contains(msg, "context canceled") || strings.Contains(msg, "context deadline exceeded")
+}
+
+// finish records the result of a task. stopping: the whole queue is being stopped, so a canceled task is not a failed one.
+func (m *Manager) finish(t Task, r Result, stopping bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur, ok := m.list[t.ID]
@@ -315,6 +496,11 @@ func (m *Manager) finish(t Task, r Result) {
 		return
 	}
 	switch {
+	case r.Err != nil && transient(r.Err) && (stopping || cur.Auto < maxAuto):
+		if !stopping {
+			cur.Auto++
+		}
+		cur.Status, cur.Detail = Queued, "" // tries again by itself
 	case r.Err != nil:
 		cur.Status, cur.Detail = Failed, r.Err.Error()
 	case r.Review != "":
@@ -323,9 +509,14 @@ func (m *Manager) finish(t Task, r Result) {
 		delete(m.list, t.ID) // success: the task is done and gone
 	}
 	if cur != nil && m.list[t.ID] != nil {
-		cur.Updated = time.Now()
+		cur.Updated, cur.Done, cur.Total = time.Now(), 0, 0
+		if r.TitleID != 0 {
+			cur.TitleID = r.TitleID
+		}
+		cur.Created = cur.Created || r.Created
+		cur.Extra = r.Extra
 	}
-	m.save()
+	m.saveSoon()
 }
 
 // Run works through the tasks until the context ends: every kind has its own workers, so a slow kind does not hold up the others.
@@ -345,6 +536,7 @@ func (m *Manager) Run(ctx context.Context) {
 		}
 	}
 	wg.Wait()
+	m.Flush()
 }
 
 func (m *Manager) work(ctx context.Context, name string, k *kind) {
@@ -368,7 +560,7 @@ func (m *Manager) work(ctx context.Context, name string, k *kind) {
 			m.requeue(t)
 			return
 		}
-		m.finish(t, run(context.WithValue(ctx, reportKey{}, reporter{m, t.ID}), h, t))
+		m.finish(t, run(context.WithValue(ctx, reportKey{}, reporter{m, t.ID}), h, t), ctx.Err() != nil)
 	}
 }
 
@@ -398,7 +590,7 @@ func (m *Manager) requeue(t Task) {
 	defer m.mu.Unlock()
 	if cur, ok := m.list[t.ID]; ok && cur.Status == Running {
 		cur.Status = Queued
-		m.save()
+		m.saveSoon()
 	}
 }
 
@@ -412,4 +604,13 @@ func run(ctx context.Context, h Handler, t Task) (r Result) {
 		return Result{Err: errors.New("no handler for this kind of task")}
 	}
 	return h(ctx, t)
+}
+
+// writeAtomic writes the file whole or not at all (a stop in the middle of the write leaves the old one).
+func writeAtomic(path string, b []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

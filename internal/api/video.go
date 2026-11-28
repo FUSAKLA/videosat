@@ -3,11 +3,12 @@ package api
 import (
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
-	"katalog/internal/db"
-	"katalog/internal/playback"
-	"katalog/internal/videodl"
+	"videosat/internal/db"
+	"videosat/internal/playback"
+	"videosat/internal/videodl"
 )
 
 // Videos is the local video storage the API serves from and controls (nil = the feature is off).
@@ -54,6 +55,34 @@ func (s *Server) serveVideo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	http.ServeContent(w, r, file, st.ModTime(), f)
+}
+
+// serveVideoThumb serves a snapshot for the preview of the seek bar of a stored video (see videodl.MakeThumbs).
+func (s *Server) serveVideoThumb(w http.ResponseWriter, r *http.Request) {
+	file, img := r.PathValue("file"), r.PathValue("img")
+	if s.videos == nil || !s.videos.Stored() || !videodl.ValidName(file) || !videodl.ValidThumb(img) {
+		s.fail(w, r, db.ErrNotFound)
+		return
+	}
+	ok, err := s.store.LocalFileExists(r.Context(), file) // only the snapshots of a video the catalog serves
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	f, err := os.Open(videodl.ThumbPath(filepath.Dir(s.videos.Path(file)), file, img))
+	if !ok || err != nil {
+		s.fail(w, r, db.ErrNotFound)
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		s.fail(w, r, db.ErrNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable") // the name of a video is never reused
+	http.ServeContent(w, r, img, st.ModTime(), f)
 }
 
 func (s *Server) videosOr404(w http.ResponseWriter) bool {

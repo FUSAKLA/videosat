@@ -8,9 +8,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"katalog/internal/importer/csfd"
-	"katalog/internal/importer/tmdb"
-	"katalog/internal/model"
+	"videosat/internal/importer/csfd"
+	"videosat/internal/importer/tmdb"
+	"videosat/internal/model"
 )
 
 // namingSink remembers the names given to episodes.
@@ -88,14 +88,14 @@ func TestFillFromCSFDCompletesATitleThatHasOnlyTheLink(t *testing.T) {
 	title := model.Title{ID: 3, Type: model.TypeFilm, Name: "Kiki", CsfdURL: str("https://www.csfd.cz/film/28675-dorucovaci-sluzba-carodejky-kiki/")}
 	sink := &fakeSink{catalog: []model.Title{title}}
 	p, _ := newTestPipeline(t, sink)
-	p.csfd = fakeCSFD{csfd.Show{URL: *title.CsfdURL, Name: "Doručovací služba čarodějky Kiki", Year: 1989, Description: "Kiki je čarodějka.", Rating: 84, Directors: []string{"Hajao Mijazaki"}}}
+	p.csfd = fakeCSFD{csfd.Show{URL: *title.CsfdURL, Name: "Doručovací služba čarodějky Kiki", Year: 1989, Description: "Kiki je čarodějka.", Rating: 84, Country: "Japonsko", Directors: []string{"Hajao Mijazaki"}}}
 	s := &Service{p: p, log: p.log}
 
 	assert.Equal(t, 1, s.fillFromCSFD(context.Background(), []model.Title{title}))
 	assert.Equal(t, []int64{3}, sink.filled, "the title was completed")
 
 	complete := title
-	complete.Description, complete.Director = str("x"), str("y")
+	complete.Description, complete.Director, complete.Country = str("x"), str("y"), str("Japonsko")
 	y, pct := 1989, 84
 	complete.Year, complete.CsfdPercent = &y, &pct
 	assert.Zero(t, s.fillFromCSFD(context.Background(), []model.Title{complete}), "nothing to add, nothing is read")
@@ -116,6 +116,69 @@ func TestFillEpisodeNamesOfASeriesWithOneSeasonOnCSFD(t *testing.T) {
 	assert.Equal(t, "O pyšné košilce", sink.names[52])
 	assert.NotContains(t, sink.names, int64(51), "a real name stays")
 	assert.NotContains(t, sink.names, int64(53), "the page does not know the episode 9")
+}
+
+func TestFillEpisodeNamesCleansJunkBeforeARealName(t *testing.T) {
+	str := func(s string) *string { return &s }
+	title := model.Title{ID: 6, Type: model.TypeSeries, Name: "Červený trpaslík", CsfdURL: str("https://www.csfd.cz/film/1-x/"), Seasons: []model.Season{{Number: 1, Episodes: []model.Episode{
+		{ID: 60, Number: 1, Name: str("01 1988 FHD Jak myli podlahu")},    // ČSFD has the name the episode has: it is taken as written there
+		{ID: 61, Number: 2, Name: str("02 1988 FHD Úplně jiný díl")},      // ČSFD has another name: the numbering may differ, only the junk goes
+		{ID: 62, Number: 3, Name: str("101 dalmatinů")},                   // a single number is a part of the name
+		{ID: 63, Number: 4, Name: str("04 1988 FHD Něco, co ČSFD nezná")}, // ČSFD does not know it: only the junk goes
+	}}}}
+	sink := &namingSink{fakeSink: fakeSink{catalog: []model.Title{title}}}
+	p, _ := newTestPipeline(t, sink)
+	p.csfd = fakeCSFD{csfd.Show{Series: true, Episodes: []csfd.Episode{{Season: 1, Number: 1, Name: "Jak myli podlahu"}, {Season: 1, Number: 2, Name: "Jak si roztrhl kalhoty"}, {Season: 1, Number: 3, Name: "O pyšné košilce"}}}}
+	s := &Service{p: p, log: p.log}
+
+	assert.Equal(t, 3, s.fillEpisodeNames(context.Background(), []model.Title{title}))
+	assert.Equal(t, "Jak myli podlahu", sink.names[60])
+	assert.Equal(t, "Úplně jiný díl", sink.names[61])
+	assert.NotContains(t, sink.names, int64(62))
+	assert.Equal(t, "Něco, co ČSFD nezná", sink.names[63])
+}
+
+func TestFillEpisodeNamesReplacesTheEnglishNameOfACzechTitle(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/tv/9/season/3" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("language") == "en-US" {
+			_, _ = w.Write([]byte(`{"episodes":[{"episode_number":5,"name":"Timeslides"},{"episode_number":6,"name":"The Last Day"},{"episode_number":7,"name":"Bodyswap"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"episodes":[{"episode_number":5,"name":"Diapozitivy"},{"episode_number":7,"name":"Výměna těl"}]}`))
+	}))
+	defer srv.Close()
+
+	str := func(s string) *string { return &s }
+	num := func(n int) *int { return &n }
+	title := model.Title{ID: 7, Type: model.TypeSeries, Name: "Červený trpaslík", AudioLang: str("cs"), TmdbID: num(9), Seasons: []model.Season{{Number: 3, Episodes: []model.Episode{
+		{ID: 70, Number: 5, Name: str("Timeslides EN byDejv")}, // the English name of 3x05: the Czech one replaces it
+		{ID: 71, Number: 6, Name: str("The Last Day")},         // the English name, but TMDB has no Czech one: it stays
+		{ID: 72, Number: 7, Name: str("Timeslides")},           // the English name of another episode: the numbering is not sure, it stays
+	}}}}
+	sink := &namingSink{fakeSink: fakeSink{catalog: []model.Title{title}}}
+	p, _ := newTestPipeline(t, sink)
+	c := tmdb.New("key")
+	c.Base, c.Pause = srv.URL, 0
+	p.tmdb.Store(c)
+	s := &Service{p: p, log: p.log}
+
+	assert.Equal(t, 1, s.fillEpisodeNames(context.Background(), []model.Title{title}))
+	assert.Equal(t, "Diapozitivy", sink.names[70])
+	assert.NotContains(t, sink.names, int64(71))
+	assert.NotContains(t, sink.names, int64(72))
+
+	// an English title keeps its English names
+	title.AudioLang = str("en")
+	sink2 := &namingSink{fakeSink: fakeSink{catalog: []model.Title{title}}}
+	p2, _ := newTestPipeline(t, sink2)
+	p2.tmdb.Store(c)
+	s2 := &Service{p: p2, log: p2.log}
+	assert.Equal(t, 1, s2.fillEpisodeNames(context.Background(), []model.Title{title}), "only the junk of 3x05 goes")
+	assert.Equal(t, "Timeslides", sink2.names[70])
 }
 
 func TestFillEpisodeNamesFromTMDBWhenTheRecordingsAreNumberedThroughTheSeasons(t *testing.T) {

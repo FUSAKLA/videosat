@@ -13,7 +13,7 @@ import (
 )
 
 // logFileMax is the size at which the log file is rotated (one older file is kept as <path>.1).
-const logFileMax = 4 << 20
+const logFileMax = 8 << 20
 
 // Log levels of the importer log.
 const (
@@ -34,13 +34,17 @@ type LogLine struct {
 // Log keeps the last lines for the progress page, appends everything to a file (when it has one, so the whole history
 // since the start can be searched) and passes it to the server log.
 type Log struct {
-	mu     sync.Mutex
-	lines  []LogLine
-	max    int
-	logger *slog.Logger // also receives the lines (nil = only kept)
-	path   string       // JSON lines file ("" = memory only)
-	file   *os.File
-	size   int64
+	mu    sync.Mutex
+	lines []LogLine
+	debug []LogLine // the debug lines are kept apart, so a flood of them does not push the others out
+	// dropped: the oldest kept line of the others and of the debug ones, once lines were dropped from memory (zero: none was, so memory
+	// holds everything since the start)
+	droppedTo, droppedDebugTo time.Time
+	max                       int
+	logger                    *slog.Logger // also receives the lines (nil = only kept)
+	path                      string       // JSON lines file ("" = memory only)
+	file                      *os.File
+	size                      int64
 }
 
 func NewLog(max int, logger *slog.Logger) *Log { return &Log{max: max, logger: logger} }
@@ -134,11 +138,44 @@ func (l *Log) add(level, format string, args ...any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.write(line)
+	if level == LevelDebug {
+		l.debug = append(l.debug, line)
+		if n := debugKeep * max(l.max, 1); len(l.debug) > n {
+			l.debug = l.debug[len(l.debug)-n:]
+			l.droppedDebugTo = l.debug[0].At
+		}
+		return
+	}
 	l.lines = append(l.lines, line)
 	if len(l.lines) > l.max {
 		l.lines = l.lines[len(l.lines)-l.max:]
+		l.droppedTo = l.lines[0].At
 	}
 }
+
+// Since returns the lines of at least minLevel that contain q and are not older than since (newest limit of them, newest last), from
+// memory when it holds the whole period, otherwise from the file (which is slower: the whole history is read).
+func (l *Log) Since(minLevel, q string, since time.Time, limit int) []LogLine {
+	l.mu.Lock()
+	covered := (l.droppedTo.IsZero() || !l.droppedTo.After(since)) &&
+		(levelRank[minLevel] > levelRank[LevelDebug] || l.droppedDebugTo.IsZero() || !l.droppedDebugTo.After(since))
+	l.mu.Unlock()
+	if covered || l.path == "" {
+		return Filter(l.Lines(), minLevel, q, since, limit)
+	}
+	return l.Search(minLevel, q, since, limit)
+}
+
+// Oldest is the time of the oldest line the log still holds (the zero time when it holds none).
+func (l *Log) Oldest() time.Time {
+	if all := l.Search("", "", time.Time{}, 0); len(all) > 0 {
+		return all[0].At
+	}
+	return time.Time{}
+}
+
+// debugKeep is how many times more debug lines than the others are kept in memory (they come in floods: every request, every decision).
+const debugKeep = 4
 
 func (l *Log) Debugf(format string, args ...any) { l.add(LevelDebug, format, args...) }
 func (l *Log) Infof(format string, args ...any)  { l.add(LevelInfo, format, args...) }
@@ -162,7 +199,18 @@ func (l *Log) Printf(format string, args ...any) {
 func (l *Log) Lines() []LogLine {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return append([]LogLine(nil), l.lines...)
+	out := make([]LogLine, 0, len(l.lines)+len(l.debug))
+	i, j := 0, 0 // both are in the order of time: merge them
+	for i < len(l.lines) || j < len(l.debug) {
+		if j >= len(l.debug) || i < len(l.lines) && !l.debug[j].At.Before(l.lines[i].At) {
+			out = append(out, l.lines[i])
+			i++
+		} else {
+			out = append(out, l.debug[j])
+			j++
+		}
+	}
+	return out
 }
 
 var levelRank = map[string]int{LevelDebug: 0, LevelInfo: 1, LevelWarn: 2, LevelError: 3}

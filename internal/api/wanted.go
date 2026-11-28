@@ -3,19 +3,21 @@ package api
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"videosat/internal/tasks"
 
-	"katalog/internal/db"
-	"katalog/internal/importer"
+	"videosat/internal/db"
+	"videosat/internal/importer"
 )
 
 // SetImporter attaches the importer that fills the catalog with the titles queued for import (nil = the feature is off).
 func (s *Server) SetImporter(svc *importer.Service) { s.importer = svc }
 
 func (s *Server) importerOr404(w http.ResponseWriter) (*importer.Service, bool) {
-	if s.importer == nil {
+	if s.importer == nil || !s.importer.Enabled() {
 		writeErrorf(w, http.StatusNotFound, "not_found", "Import obsahu je vypnutý.")
 		return nil, false
 	}
@@ -37,9 +39,12 @@ func (s *Server) listWanted(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items := svc.ImportViews()
-	if items == nil {
-		items = []importer.ImportView{}
+	items := []importer.ImportView{}
+	statuses := r.URL.Query()["status"] // ?status=review&status=failed keeps only those
+	for _, it := range svc.ImportViews() {
+		if len(statuses) == 0 || slices.Contains(statuses, it.Status) {
+			items = append(items, it)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"total": len(items), "items": items})
 }
@@ -112,7 +117,7 @@ func (s *Server) tmdbSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := svc.SearchTMDB(r.Context(), r.URL.Query().Get("q"))
 	if errors.Is(err, importer.ErrNoTMDB) {
-		writeErrorf(w, http.StatusConflict, "no_tmdb", "Chybí klíč k TMDB (KATALOG_TMDB_KEY).")
+		writeErrorf(w, http.StatusConflict, "no_tmdb", "Chybí klíč k TMDB (VIDEOSAT_TMDB_KEY).")
 		return
 	}
 	if err != nil {
@@ -124,7 +129,8 @@ func (s *Server) tmdbSearch(w http.ResponseWriter, r *http.Request) {
 
 // importerLog returns the importer log, the whole history kept in the file (newest last). ?level= is the lowest level (debug, info, warn, error),
 // ?q= keeps the lines that contain the text (e.g. the name of a title), ?since= only newer lines (RFC 3339),
-// ?limit= the newest n lines (default 200).
+// ?limit= the newest n lines (default 1000; 0 or "all" = every matching line). "total" is the number of matching lines, "truncated" tells
+// that limit cut some off, "oldest" is the time of the oldest line the log still holds (older ones were rotated out or the server was restarted).
 func (s *Server) importerLog(w http.ResponseWriter, r *http.Request) {
 	svc, ok := s.importerOr404(w)
 	if !ok {
@@ -138,11 +144,13 @@ func (s *Server) importerLog(w http.ResponseWriter, r *http.Request) {
 		writeErrorf(w, http.StatusBadRequest, "validation_failed", "level musí být debug, info, warn nebo error.")
 		return
 	}
-	limit := 200
-	if v := q.Get("limit"); v != "" {
+	limit := 1000
+	if v := q.Get("limit"); v == "all" {
+		limit = 0
+	} else if v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			writeErrorf(w, http.StatusBadRequest, "validation_failed", "limit musí být kladné číslo.")
+		if err != nil || n < 0 {
+			writeErrorf(w, http.StatusBadRequest, "validation_failed", "limit musí být číslo (0 nebo all = všechny řádky).")
 			return
 		}
 		limit = n
@@ -155,8 +163,16 @@ func (s *Server) importerLog(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	items := svc.SearchLog(level, q.Get("q"), since, limit)
-	writeJSON(w, http.StatusOK, map[string]any{"total": len(items), "items": items})
+	items := svc.SearchLog(level, q.Get("q"), since, 0)
+	total := len(items)
+	if limit > 0 && total > limit {
+		items = items[total-limit:]
+	}
+	var oldest *time.Time
+	if first := svc.OldestLog(); !first.IsZero() {
+		oldest = &first
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"total": total, "returned": len(items), "truncated": len(items) < total, "oldest": oldest, "items": items})
 }
 
 // saveWanted writes an entry to the wanted list: POST adds (or replaces the entry with the same key), PUT replaces the entry
@@ -240,6 +256,82 @@ func (s *Server) processWanted(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]int{"queued": svc.RetryImports(in.Keys)})
 }
 
+// acceptWanted takes the given imports that need a look as fine: they leave the list and what they reported is not reported again.
+func (s *Server) acceptWanted(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.importerOr404(w)
+	if !ok {
+		return
+	}
+	var in struct {
+		Keys []string `json:"keys"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"accepted": svc.AcceptTasks(importIDs(in.Keys))})
+}
+
+// discardWanted gives the given imports up: they leave the list and the titles they made are deleted (a locked one stays).
+func (s *Server) discardWanted(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.importerOr404(w)
+	if !ok {
+		return
+	}
+	var in struct {
+		Keys []string `json:"keys"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	res, err := svc.DiscardTasks(r.Context(), importIDs(in.Keys))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": res.Removed, "deleted": nonNil(res.Deleted), "kept": nonNil(res.Kept)})
+}
+
+// pickWanted is the owner's choice of a recording for an import (see importer.Service.PickRecording); the import runs again.
+func (s *Server) pickWanted(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.importerOr404(w)
+	if !ok {
+		return
+	}
+	var in struct {
+		URL     string `json:"url"`
+		Episode string `json:"episode"`
+		Reject  bool   `json:"reject"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.URL) == "" {
+		writeErrorf(w, http.StatusBadRequest, "validation_failed", "Chybí adresa nahrávky (url).")
+		return
+	}
+	err := svc.PickRecording(tasks.ID(importer.TaskImport, r.PathValue("key")), strings.TrimSpace(in.URL), in.Episode, in.Reject)
+	switch {
+	case errors.Is(err, importer.ErrBusy):
+		writeErrorf(w, http.StatusConflict, "in_use", "Titul se právě importuje, zkus to za chvíli.")
+	case errors.Is(err, importer.ErrBadEpisode):
+		writeErrorf(w, http.StatusBadRequest, "validation_failed", "Díl zadej jako 1x05.")
+	case err != nil && strings.Contains(err.Error(), "no such import"):
+		s.fail(w, r, db.ErrNotFound)
+	case err != nil:
+		writeErrorf(w, http.StatusBadRequest, "validation_failed", err.Error())
+	default:
+		writeJSON(w, http.StatusAccepted, map[string]bool{"queued": true})
+	}
+}
+
+func importIDs(keys []string) []string {
+	ids := make([]string, len(keys))
+	for i, k := range keys {
+		ids[i] = tasks.ID(importer.TaskImport, k)
+	}
+	return ids
+}
+
 func (s *Server) rescanStatus(w http.ResponseWriter, r *http.Request) {
 	svc, ok := s.importerOr404(w)
 	if !ok {
@@ -264,25 +356,38 @@ func (s *Server) startRescan(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		TitleIDs []int64 `json:"title_ids"`
 		Links    *bool   `json:"links"`
-		Images   bool    `json:"images"`
-		Metadata bool    `json:"metadata"`
-		Prehraj  bool    `json:"prehraj"` // look the titles up on prehraj.to and switch their links there
-		Refresh  bool    `json:"refresh"` // the old form: links, images and metadata
+		Update   bool    `json:"update"`   // complete the metadata and the images
+		Images   bool    `json:"images"`   // the old form of update
+		Metadata bool    `json:"metadata"` // the old form of update
+		Sources  bool    `json:"sources"`  // search the recordings of the grey episodes (known by name only); without title_ids for all titles that have some
+		Reimport bool    `json:"reimport"` // search the titles again and replace their recordings (needs title_ids)
+		Prehraj  bool    `json:"prehraj"`  // the old name of reimport
+		Refresh  bool    `json:"refresh"`  // the old form: links and update
 	}
 	if r.ContentLength != 0 && !decode(w, r, &in) {
 		return
 	}
-	o := importer.RescanOptions{TitleIDs: in.TitleIDs, Links: in.Links == nil || *in.Links || in.Refresh, Images: in.Images || in.Refresh, Metadata: in.Metadata || in.Refresh}
-	if !o.Links && !o.Images && !o.Metadata && !in.Prehraj {
+	update := in.Update || in.Images || in.Metadata || in.Refresh
+	reimport := in.Reimport || in.Prehraj
+	links := in.Links == nil && !update && !reimport || in.Links != nil && *in.Links || in.Refresh
+	if in.Sources && !update && !reimport && in.Links == nil {
+		links = false
+	}
+	if !links && !update && !reimport && !in.Sources {
 		writeErrorf(w, http.StatusBadRequest, "validation", "Vyber aspoň jednu akci.")
 		return
 	}
+	if reimport && len(in.TitleIDs) == 0 {
+		writeErrorf(w, http.StatusBadRequest, "validation", "Reimport potřebuje vybrané tituly (title_ids).")
+		return
+	}
 	var kinds []string
-	for kind, on := range map[string]bool{importer.TaskLinks: o.Links, importer.TaskImages: o.Images, importer.TaskMetadata: o.Metadata, importer.TaskPrehraj: in.Prehraj} {
+	for kind, on := range map[string]bool{importer.TaskLinks: links, importer.TaskUpdate: update, importer.TaskReimport: reimport, importer.TaskSources: in.Sources} {
 		if on {
 			kinds = append(kinds, kind)
 		}
 	}
+	o := importer.RescanOptions{TitleIDs: in.TitleIDs}
 	n, err := svc.EnqueueTasks(r.Context(), kinds, o.TitleIDs)
 	if err != nil {
 		s.fail(w, r, err)

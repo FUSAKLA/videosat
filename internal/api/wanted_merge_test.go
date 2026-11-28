@@ -5,8 +5,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"katalog/internal/importer"
-	"katalog/internal/importer/prehraj"
+	"videosat/internal/importer"
+	"videosat/internal/importer/prehraj"
 )
 
 func TestMergeFoundKeepsWhatThePageGaveAndAddsWhatTheRequestSets(t *testing.T) {

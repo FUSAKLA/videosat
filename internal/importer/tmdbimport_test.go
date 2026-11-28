@@ -10,10 +10,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"katalog/internal/importer/prehraj"
-	"katalog/internal/importer/titles"
-	"katalog/internal/importer/tmdb"
-	"katalog/internal/model"
+	"videosat/internal/importer/prehraj"
+	"videosat/internal/importer/titles"
+	"videosat/internal/importer/tmdb"
+	"videosat/internal/model"
 )
 
 func tmdbServer(t *testing.T) *tmdb.Client {

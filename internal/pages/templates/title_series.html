@@ -1,32 +1,35 @@
-{{define "head"}}<header class="head">
-<div class="bar"><div class="group fill"><a class="btn back" href="{{.Back}}">Zpět</a>{{template "search" .}}</div><div class="group">{{template "pinform" .}}<a class="btn icon" href="/admin/" title="Administrace" aria-label="Administrace">⚙</a></div></div>
-<div class="intro"><div class="intro-main"><h1>{{.Name}}</h1><div class="line">{{.Line}}{{if .Src.Key}} <span class="line-src">{{template "srcfull" .Src}}</span>{{end}}</div>{{template "csfd" .}}{{template "tmdb" .}}</div>{{if .Description}}<div class="desc-box"><p class="desc clamp" id="desc">{{.Description}}</p><button class="more" type="button" id="desc-more" hidden aria-expanded="false">Více ▾</button></div>{{end}}</div>
-{{if .Continue}}<div class="cont"><a class="btn primary big" href="{{.Continue}}" rel="noopener noreferrer">{{template "play"}} {{.ContinueLabel}}</a></div>{{end}}
+{{define "head"}}<header class="head series-head">
+<div class="bar"><div class="group fill"><a class="btn back" href="{{.Back}}">Zpět</a></div><div class="group">{{template "seenform" .}}{{template "resetform" .}}{{template "pinform" .}}{{template "adminlink" .}}</div></div>
+<div class="intro collapsed" id="intro"><div class="intro-main"><h1>{{.Name}}</h1><div class="line">{{.Line}}</div><button class="btn small intro-toggle" type="button" aria-expanded="false" aria-controls="intro">Podrobnosti ▾</button>
+{{if or .TagList .Director}}<div class="tags-line">{{range .TagList}}<span class="pill">{{.}}</span>{{end}}{{if .Director}}<span class="dir">{{.Director}}</span>{{end}}</div>{{end}}
+<div class="links-row">{{template "csfd" .}}{{template "tmdb" .}}{{if .Src.Key}}<span class="src-note">Zdroj: {{.Src.Label}}</span>{{end}}</div></div>
+<div class="intro-side">{{if .Description}}<div class="desc-box"><p class="desc clamp" id="desc">{{.Description}}</p><button class="more" type="button" id="desc-more" hidden aria-expanded="false">Více ▾</button></div>{{end}}
+{{if .Continue}}<div class="cont"><a class="btn primary big" href="{{.Continue}}" rel="noopener noreferrer">{{template "play"}} {{.ContinueLabel}}</a></div>{{end}}</div></div>
 {{if not .NoSeasons}}<div class="bar chips-bar"><div class="group">{{range .Seasons}}{{template "btn" .}}{{end}}{{if .MoreSeasons}}{{template "btn" .NextSeasons}}{{end}}{{range .Durs}}{{template "btn" .}}{{end}}</div>
-<div class="group"><div class="seg">{{range .Views}}{{template "btn" .}}{{end}}</div></div></div>{{end}}
+<div class="group"><span class="count">{{.Count}}</span><div class="seg">{{range .Views}}{{template "btn" .}}{{end}}</div></div></div>{{end}}
 </header>{{end}}
 {{define "main"}}{{if .NoSeasons}}<main class="state"><p>Tento seriál zatím nemá řady.</p></main>
 {{else if .NoEpisodes}}<main class="state"><p>Žádné epizody.</p></main>
 {{else if .List}}<main class="list {{.GridClass}}">
-{{range .Episodes}}<div class="li{{if .Last}} last{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
-<a class="card-link" href="{{.URL}}" rel="noopener noreferrer" aria-label="Přehrát {{.Name}}"></a>
+{{range .Episodes}}<div class="li{{if .Last}} last{{end}}{{if .Off}} off{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
+{{if not .Off}}<a class="card-link" href="{{.URL}}" rel="noopener noreferrer" aria-label="Přehrát {{.Name}}"></a>{{end}}
 <div class="li-box"><div class="li-thumb{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}</div>
-<div class="li-main"><span class="li-name">{{.Name}}</span>{{if .Last}}<span class="last-tag">Naposledy</span>{{end}}{{if .Local}}<span class="saved-tag">Uloženo</span>{{end}}<span class="li-meta">{{.Meta}}</span></div>{{template "src" .Src}}</div>
+<div class="li-main"><span class="li-name">{{.Name}}</span>{{if .Last}}<span class="last-tag">Naposledy</span>{{end}}{{if .Local}}{{template "saveico"}}{{end}}<span class="li-meta">{{.Meta}}</span></div>{{template "src" .Src}}</div>
 </div>
 {{end}}</main>
 {{else if .Groups}}<main class="groups">
-{{range .Groups}}<section class="sgroup"><h2 class="shead">{{.Title}} <span class="dim">{{.Count}}</span></h2><div class="sgrid">
-{{range .Episodes}}<div class="cell{{if .Last}} last{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
-<a class="card-link" href="{{.URL}}" rel="noopener noreferrer" aria-label="Přehrát {{.Name}}"></a>
-<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}{{if or .Last .Local}}<div class="tags">{{if .Last}}<span class="last-tag">Naposledy</span>{{end}}{{if .Local}}<span class="saved-tag">Uloženo</span>{{end}}</div>{{end}}</div>
+{{range .Groups}}<section class="sgroup"><h2 class="shead">{{.Title}} <span class="dim">{{.Count}}</span></h2><div class="sgrid cols-{{$.EpCols}}">
+{{range .Episodes}}<div class="cell{{if .Last}} last{{end}}{{if .Off}} off{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
+{{if not .Off}}<a class="card-link" href="{{.URL}}" rel="noopener noreferrer" aria-label="Přehrát {{.Name}}"></a>{{end}}
+<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}{{if or .Last .Local}}<div class="tags">{{if .Last}}<span class="last-tag">Naposledy</span>{{end}}{{if .Local}}{{template "saveico"}}{{end}}</div>{{end}}</div>
 <div class="cap"><div class="name">{{.Name}}</div><div class="meta">{{.GridMeta}}</div></div>
 </div>
-{{end}}</div>{{if .More}}<a class="smore" href="{{.More}}">{{.MoreLabel}}</a>{{end}}</section>
+{{end}}</div></section>
 {{end}}</main>
 {{else}}<main class="grid {{.GridClass}}">
-{{range .Episodes}}<div class="cell{{if .Last}} last{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
-<a class="card-link" href="{{.URL}}" rel="noopener noreferrer" aria-label="Přehrát {{.Name}}"></a>
-<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}{{if or .Length .Last .Local}}<div class="tags">{{if .Length}}<span class="len">{{.Length}}</span>{{end}}{{if .Last}}<span class="last-tag">Naposledy</span>{{end}}{{if .Local}}<span class="saved-tag">Uloženo</span>{{end}}</div>{{end}}</div>
+{{range .Episodes}}<div class="cell{{if .Last}} last{{end}}{{if .Off}} off{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
+{{if not .Off}}<a class="card-link" href="{{.URL}}" rel="noopener noreferrer" aria-label="Přehrát {{.Name}}"></a>{{end}}
+<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}{{if or .Last .Local}}<div class="tags">{{if .Last}}<span class="last-tag">Naposledy</span>{{end}}{{if .Local}}{{template "saveico"}}{{end}}</div>{{end}}</div>
 <div class="cap"><div class="name">{{.Name}}</div><div class="meta">{{.GridMeta}}</div></div>
 </div>
 {{end}}</main>

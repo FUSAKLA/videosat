@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"strconv"
 
-	"katalog/internal/db"
-	"katalog/internal/media"
-	"katalog/internal/model"
+	"videosat/internal/db"
+	"videosat/internal/media"
+	"videosat/internal/model"
 )
 
 const maxBodyBytes = 1 << 20

@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"katalog/internal/model"
+	"videosat/internal/model"
 )
 
 func seriesWithEpisodes(t *testing.T, s *Store, n int) int64 {
@@ -156,4 +156,124 @@ func TestPositionIsRememberedAndForgottenAtTheEnd(t *testing.T) {
 	got, _ = s.Position(ctx, id, 0)
 	assert.Zero(t, got)
 	require.NoError(t, s.SavePosition(ctx, 9999, 0, 100, 5000), "an unknown title is ignored")
+}
+
+func TestAttachLocalRecordsAFileMadeByHand(t *testing.T) {
+	s, ctx := openMem(t), context.Background()
+	id := seriesWithEpisodes(t, s, 2)
+	eps := episodeIDs(t, s, id)
+
+	old, err := s.AttachLocal(ctx, id, eps[0], "aaaaaaaaaaaaaaaa.mp4", 1234)
+	require.NoError(t, err)
+	assert.Empty(t, old)
+	ok, err := s.LocalFileExists(ctx, "aaaaaaaaaaaaaaaa.mp4")
+	require.NoError(t, err)
+	assert.True(t, ok, "the file is served")
+	f, err := s.LocalFile(ctx, id, eps[0])
+	require.NoError(t, err)
+	assert.Equal(t, "aaaaaaaaaaaaaaaa.mp4", f)
+
+	old, err = s.AttachLocal(ctx, id, eps[0], "bbbbbbbbbbbbbbbb.mp4", 99)
+	require.NoError(t, err)
+	assert.Equal(t, "aaaaaaaaaaaaaaaa.mp4", old, "the file that was replaced is returned to be removed")
+	ok, _ = s.LocalFileExists(ctx, "aaaaaaaaaaaaaaaa.mp4")
+	assert.False(t, ok)
+
+	_, err = s.AttachLocal(ctx, id, 0, "cccccccccccccccc.mp4", 1)
+	assert.Error(t, err, "a series has its videos on the episodes")
+	other, err := s.CreateTitle(ctx, model.TitleInput{Type: "series", Name: "Jiný seriál"})
+	require.NoError(t, err)
+	_, err = s.AttachLocal(ctx, other, eps[1], "dddddddddddddddd.mp4", 1)
+	assert.ErrorIs(t, err, ErrNotFound, "an episode of another title")
+	_, err = s.AttachLocal(ctx, 9999, 0, "eeeeeeeeeeeeeeee.mp4", 1)
+	assert.ErrorIs(t, err, ErrNotFound)
+
+	u := "https://prehraj.to/film/x"
+	film, err := s.CreateTitle(ctx, model.TitleInput{Type: "film", Name: "Film", URL: &u})
+	require.NoError(t, err)
+	_, err = s.AttachLocal(ctx, film, 0, "ffffffffffffffff.mp4", 5)
+	require.NoError(t, err)
+	f, err = s.LocalFile(ctx, film, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "ffffffffffffffff.mp4", f)
+	tid, err := s.EpisodeTitleID(ctx, eps[1])
+	require.NoError(t, err)
+	assert.Equal(t, id, tid)
+}
+
+// episodeIDs lists the episodes of a series in order.
+func episodeIDs(t *testing.T, s *Store, titleID int64) []int64 {
+	t.Helper()
+	rows, err := s.db.Query(`SELECT e.id FROM episodes e JOIN seasons se ON se.id = e.season_id WHERE se.title_id = ? ORDER BY se.number, e.number`, titleID)
+	require.NoError(t, err)
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func TestNewVideosOfATitleWithTheDownloadOnAreQueued(t *testing.T) {
+	s, ctx := openMem(t), context.Background()
+	id := seriesWithEpisodes(t, s, 2)
+	require.NoError(t, s.SetDownload(ctx, id, true))
+	ser, err := s.GetTitle(ctx, id)
+	require.NoError(t, err)
+	_, err = s.AddEpisodes(ctx, ser.Seasons[0].ID, []model.EpisodeInput{{URL: "https://prehraj.to/ep/new"}}, false, false)
+	require.NoError(t, err)
+	_, err = s.AddSeason(ctx, id, model.SeasonInput{Episodes: []model.EpisodeInput{{URL: "https://prehraj.to/ep/s2"}}})
+	require.NoError(t, err)
+	got, err := s.ListLocal(ctx, id)
+	require.NoError(t, err)
+	assert.Len(t, got, 4, "an episode added later is stored too")
+
+	// a title without the download gets nothing
+	other, err := s.CreateTitle(ctx, model.TitleInput{Type: "series", Name: "Jiný", Seasons: []model.SeasonInput{{Episodes: []model.EpisodeInput{{URL: "https://prehraj.to/other/1"}}}}})
+	require.NoError(t, err)
+	got, err = s.ListLocal(ctx, other)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+func TestANewLinkThrowsTheStoredVideoAwayAndQueuesItAgain(t *testing.T) {
+	s, ctx := openMem(t), context.Background()
+	id := seriesWithEpisodes(t, s, 2)
+	require.NoError(t, s.SetDownload(ctx, id, true))
+	v, err := s.NextLocal(ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.LocalDone(ctx, v.ID, "old.mp4", 100))
+
+	require.NoError(t, s.ModifyEpisode(ctx, *v.EpisodeID, func(_ model.Episode, in *model.EpisodeInput) bool {
+		in.URL = "https://prehraj.to/ep/new"
+		return true
+	}))
+	files, err := s.TakeTrash(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"old.mp4"}, files, "the video of the old recording goes")
+	again, _ := s.TakeTrash(ctx)
+	assert.Empty(t, again, "taken once")
+	got, err := s.ListLocal(ctx, id)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	for _, l := range got {
+		if *l.EpisodeID == *v.EpisodeID {
+			assert.Equal(t, LocalQueued, l.Status, "queued again")
+			assert.NotEqual(t, v.ID, l.ID, "under a new id, so no part of the old download is resumed")
+		}
+	}
+	active, err := s.ActiveLocalIDs(ctx)
+	require.NoError(t, err)
+	assert.Len(t, active, 2)
+
+	// a change that keeps the link keeps the video
+	require.NoError(t, s.ModifyEpisode(ctx, *v.EpisodeID, func(_ model.Episode, in *model.EpisodeInput) bool {
+		n := "Jméno"
+		in.Name = &n
+		return true
+	}))
+	files, _ = s.TakeTrash(ctx)
+	assert.Empty(t, files)
 }

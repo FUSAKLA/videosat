@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"katalog/internal/importer/csfd"
-	"katalog/internal/importer/prehraj"
-	"katalog/internal/model"
+	"videosat/internal/importer/csfd"
+	"videosat/internal/importer/prehraj"
+	"videosat/internal/model"
 )
 
 func fileExists(path string) bool {
@@ -110,6 +110,18 @@ func (v *CatalogView) Refresh(ctx context.Context) {
 		}
 	}
 	v.fetched = time.Now()
+}
+
+// ByID returns the catalog title with the id.
+func (v *CatalogView) ByID(id int64) (model.Title, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, t := range v.byKey {
+		if t.ID == id {
+			return t, true
+		}
+	}
+	return model.Title{}, false
 }
 
 // Lookup returns the catalog title that corresponds to a wanted one.

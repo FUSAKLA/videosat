@@ -1,9 +1,9 @@
 /* Service worker (works only on https or localhost): keeps the static files (styles, scripts, icons) so that the app still has its look
    when the server is briefly unreachable and shows a short message offline. Pages are never cached: the state (filters, pins, the queue) must always come from the server. */
-var CACHE = 'katalog-static-v2'; // a new name drops the cache of the older worker
-var OFFLINE = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Katalog</title>' +
+var CACHE = 'videosat-static-v1'; // a new name drops the cache of the older worker
+var OFFLINE = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Videosat</title>' +
   '<body style="font:18px system-ui;background:#131316;color:#F1F1F3;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center">' +
-  '<p>Katalog není dostupný.<br>Zkontroluj, že server běží a jsi na stejné síti.</p>';
+  '<p>Videosat není dostupný.<br>Zkontroluj, že server běží a jsi na stejné síti.</p>';
 
 self.addEventListener('install', function () { self.skipWaiting(); });
 self.addEventListener('activate', function (e) {

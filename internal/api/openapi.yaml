@@ -1,11 +1,11 @@
 openapi: 3.0.3
 info:
-  title: Katalog API
+  title: Videosat API
   version: "1.0"
   description: |
     REST API of the catalog of films, series and videos. Reading is open on the home network.
-    Writing and administration require the cookie `katalog_session` (after logging in with the PIN; writes with the cookie must have
-    the header `X-Katalog: 1`) or the header `Authorization: Bearer <token>`.
+    Writing and administration require the cookie `videosat_session` (after logging in with the PIN; writes with the cookie must have
+    the header `X-Videosat: 1`) or the header `Authorization: Bearer <token>`.
     `PATCH` works as a JSON merge: an omitted field is unchanged, `null` clears the field.
 security:
   - bearer: []
@@ -35,6 +35,16 @@ paths:
       responses:
         "200": { description: MP4 video }
         "206": { description: Part of the video }
+        "404": { $ref: "#/components/responses/Error" }
+  /video-thumbs/{file}/{img}:
+    get:
+      summary: A snapshot of a locally stored video for the preview of the seek bar (1.jpg, 2.jpg … spread over its length)
+      security: []
+      parameters:
+        - { name: file, in: path, required: true, schema: { type: string } }
+        - { name: img, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: JPEG snapshot }
         "404": { $ref: "#/components/responses/Error" }
   /api/v1/openapi.yaml:
     get:
@@ -259,12 +269,12 @@ paths:
                   items: { type: array, items: { type: string } }
         "400": { $ref: "#/components/responses/Error" }
     delete:
-      summary: Remove one query from the search history (q) or all of it (all=1); open, but needs the header X-Katalog 1
+      summary: Remove one query from the search history (q) or all of it (all=1); open, but needs the header X-Videosat 1
       security: []
       parameters:
         - { name: q, in: query, schema: { type: string } }
         - { name: all, in: query, schema: { type: string, enum: ["1"] } }
-        - { name: X-Katalog, in: header, required: true, schema: { type: string, enum: ["1"] } }
+        - { name: X-Videosat, in: header, required: true, schema: { type: string, enum: ["1"] } }
       responses:
         "204": { description: Smazáno }
         "400": { $ref: "#/components/responses/Error" }
@@ -334,6 +344,14 @@ paths:
       description: >
         Every entry has the fields of the wanted title and a `status` (queued, running, paused, failed, review) with the reason or
         progress in `detail`. A title that was imported is in the catalog and gone from the queue, so an empty list means done.
+        `status` (repeatable, e.g. `?status=review&status=failed`) keeps only the entries with those statuses.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { type: array, items: { type: string, enum: [queued, running, paused, failed, review] } }
+          style: form
+          explode: true
       responses:
         "200":
           description: The list
@@ -400,7 +418,7 @@ paths:
         - { name: level, in: query, description: Lowest level to return, schema: { type: string, enum: [debug, info, warn, error] } }
         - { name: q, in: query, description: Only lines containing the text (case-insensitive), e.g. the name of a title, schema: { type: string } }
         - { name: since, in: query, description: Only lines from this time on (RFC 3339), schema: { type: string, format: date-time } }
-        - { name: limit, in: query, description: The newest n lines (default 200), schema: { type: integer, minimum: 1 } }
+        - { name: limit, in: query, description: "The newest n lines (default 1000; 0 or all = every matching line)", schema: { type: string } }
       responses:
         "200":
           description: The lines, newest last. The whole history since the server started, kept in a file in the import directory (rotated at about 8 MB, emptied on restart)
@@ -409,7 +427,10 @@ paths:
               schema:
                 type: object
                 properties:
-                  total: { type: integer }
+                  total: { type: integer, description: Number of matching lines }
+                  returned: { type: integer }
+                  truncated: { type: boolean, description: limit cut some of the matching lines off }
+                  oldest: { type: string, format: date-time, nullable: true, description: The oldest line the log still holds }
                   items:
                     type: array
                     items:
@@ -451,7 +472,7 @@ paths:
                         url: { type: string, description: The address of the page on TMDB }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
-        "409": { description: There is no TMDB key (KATALOG_TMDB_KEY), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: There is no TMDB key (VIDEOSAT_TMDB_KEY), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /api/v1/wanted/process:
     post:
       summary: Queues imports that failed, need a look or are paused again
@@ -477,9 +498,73 @@ paths:
                   queued: { type: integer }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/wanted/accept:
+    post:
+      summary: Takes imports that need a look as fine ("Je to OK")
+      description: >
+        The entries leave the list and what their check reported (missing episodes, episodes that were not added, recordings of
+        another length) is not reported again for the title. Nothing is locked.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [keys], properties: { keys: { type: array, items: { type: string } } } }
+      responses:
+        "200": { description: How many were accepted, content: { application/json: { schema: { type: object, properties: { accepted: { type: integer } } } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/wanted/discard:
+    post:
+      summary: Gives imports up ("Zahodit")
+      description: >
+        The entries leave the list and a title an import made (and that was not accepted) is deleted with it, unless it is locked.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [keys], properties: { keys: { type: array, items: { type: string } } } }
+      responses:
+        "200":
+          description: What was done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  removed: { type: integer }
+                  deleted: { type: array, items: { type: string }, description: Names of the deleted titles }
+                  kept: { type: array, items: { type: string }, description: Names of the locked titles that stayed }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/wanted/{key}/pick:
+    post:
+      summary: Chooses or refuses a recording for an import, which then runs again
+      description: >
+        A film takes `url` as its recording; a series takes it for the episode `episode` ("1x05"; a compilation can be one episode).
+        With `reject` the recording is refused and never chosen for the title again. When the import completed a title that was in the
+        catalog before, it runs as a reimport of that title.
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string }
+                episode: { type: string }
+                reject: { type: boolean }
+      responses:
+        "202": { description: Queued again }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/rescan:
     get:
-      summary: The actions on titles (update images, update metadata, check links) that wait, run or failed, and the last broken links
+      summary: The actions on titles (update, check links) that wait, run or failed, and the last broken links
       description: >
         The actions are tasks of the queue: a successful one is gone when it finishes, so the list holds only what waits, runs,
         failed (`status` failed, with the reason in `detail`) or needs a look (`review`, an unsure match on TMDB).
@@ -499,7 +584,7 @@ paths:
                       type: object
                       properties:
                         id: { type: string, description: "kind:title id" }
-                        kind: { type: string, enum: [images, metadata, links, prehraj] }
+                        kind: { type: string, enum: [update, links, import] }
                         title_id: { type: integer }
                         label: { type: string }
                         status: { type: string, enum: [queued, running, failed, review] }
@@ -517,12 +602,14 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     post:
-      summary: Queues actions on titles (check the links, update images, update metadata)
+      summary: Queues actions on titles (check the links, update, reimport)
       description: >
         The actions go to the queue (one task per title and action, the same one is not queued twice) and run in the background,
         one kind at a time within its limit; they wait while a video is playing. By default only the links are checked (`links`), broken ones are only reported (nothing is
-        deleted). With `images` the small images made by the importer are renewed from the larger snapshots, with `metadata`
-        the missing directors are looked up. `refresh` (the old form) means all three.
+        deleted). With `update` what is missing is completed from ČSFD and TMDB and the images are renewed (a sharp poster, the
+        small images made again from the snapshots); `images` and `metadata` are its old names. With `reimport` the titles
+        (`title_ids` required, locked ones are left out) are searched again and what is found replaces their recordings; it is an
+        import task and is followed in GET /wanted. `refresh` (the old form) means links and update.
       requestBody:
         content:
           application/json:
@@ -531,10 +618,13 @@ paths:
               properties:
                 title_ids: { type: array, items: { type: integer }, description: Only these titles (default all) }
                 links: { type: boolean, description: Check the links (default true unless other actions are chosen explicitly) }
-                images: { type: boolean }
-                metadata: { type: boolean }
-                prehraj: { type: boolean, description: Look the titles up on prehraj.to and switch the links that lead to DAFilms there (only a sure match is switched, the rest is listed for a decision) }
-                refresh: { type: boolean, description: Deprecated; all three actions }
+                update: { type: boolean, description: Complete the metadata and renew the images }
+                images: { type: boolean, description: Deprecated; update }
+                metadata: { type: boolean, description: Deprecated; update }
+                reimport: { type: boolean, description: Search the titles again and replace their recordings }
+                sources: { type: boolean, description: "Search the recordings of the grey episodes (known by name only); title_ids optional, without it all series that have some. Nothing is replaced, locked titles are skipped" }
+                prehraj: { type: boolean, description: Deprecated; reimport }
+                refresh: { type: boolean, description: Deprecated; links and update }
       responses:
         "202":
           description: Started
@@ -572,7 +662,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
   /api/v1/auth/login:
     post:
-      summary: Login with the PIN (sets the cookie katalog_session)
+      summary: Login with the PIN (sets the cookie videosat_session)
       security: []
       requestBody:
         required: true
@@ -754,7 +844,7 @@ paths:
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer }
-    cookie: { type: apiKey, in: cookie, name: katalog_session }
+    cookie: { type: apiKey, in: cookie, name: videosat_session }
   parameters:
     id: { name: id, in: path, required: true, schema: { type: integer } }
   requestBodies:
@@ -840,6 +930,7 @@ components:
         min_min: { type: integer, description: "Film: the shortest recording in minutes (default 40)" }
         link: { type: string, description: "On POST: the address of the title on themoviedb.org or csfd.cz, instead of name and kind. In the list: the page the entry was made from" }
         tmdb: { type: integer, description: The id on themoviedb.org (set from `link`); the director, description and year are then taken by it }
+        recording: { type: string, description: "Film: the prehraj.to (or prehrajto.cz) page of the recording to take, when the site's search does not list it. The search is skipped and the recording is used whatever its length" }
     WantedItem:
       allOf:
         - $ref: "#/components/schemas/WantedInput"
@@ -876,13 +967,15 @@ components:
         tags: { type: array, items: { type: string } }
     Episode:
       type: object
-      required: [id, number, url]
+      required: [id, number, url, missing]
       properties:
         id: { type: integer }
         number: { type: integer }
         name: { type: string, nullable: true }
-        url: { type: string }
+        url: { type: string, nullable: true, description: "null: the episode is known by its name only, there is no recording yet (shown grey, skipped by the next-episode and the random play)" }
+        missing: { type: boolean, description: "true when url is null" }
         runtime_min: { type: integer, nullable: true }
+        resolution: { type: integer, nullable: true, description: "The height of the picture of the recording in pixels (480, 720, 1080…), null = not known; forgotten when the url changes" }
         poster_file: { type: string, nullable: true }
         poster_url: { type: string, nullable: true }
         preview_file: { type: string, nullable: true }
@@ -904,12 +997,15 @@ components:
             description: { type: string, nullable: true }
             subtitle_langs: { type: array, items: { type: string } }
             url: { type: string, nullable: true }
+            resolution: { type: integer, nullable: true, description: "Film/video: the height of the picture of the recording in pixels (480, 720, 1080…), null = not known" }
             source: { type: string, enum: [prehrajto, dafilms, other] }
             csfd_url: { type: string, nullable: true }
             poster_file: { type: string, nullable: true }
             preview_file: { type: string, nullable: true }
             collections: { type: array, items: { type: string } }
             director: { type: string, nullable: true }
+            country: { type: string, nullable: true, description: The country of origin as a name (Česko, USA); several separated by commas }
+            seen: { type: boolean, description: Seen already (watched to the end or marked by hand) }
             last_episode_id: { type: integer, nullable: true, description: The episode of a series played last (set by playing on the pages and by random-episode) }
             seasons: { type: array, items: { $ref: "#/components/schemas/Season" } }
     TitleInput:
@@ -927,12 +1023,14 @@ components:
         subtitle_langs: { type: array, items: { type: string } }
         url: { type: string, nullable: true }
         runtime_min: { type: integer, nullable: true }
+        resolution: { type: integer, nullable: true, description: "Film/video: the height of the picture of the recording in pixels" }
         csfd_percent: { type: integer, nullable: true }
         csfd_url: { type: string, nullable: true }
         poster_file: { type: string, nullable: true }
         preview_file: { type: string, nullable: true }
         collections: { type: array, items: { type: string } }
         director: { type: string, nullable: true }
+        country: { type: string, nullable: true, description: The country of origin as a name (Česko, USA); several separated by commas }
         tags: { type: array, items: { type: string } }
         seasons: { type: array, items: { $ref: "#/components/schemas/SeasonInput" } }
     SeasonInput:
@@ -943,12 +1041,13 @@ components:
         episodes: { type: array, items: { $ref: "#/components/schemas/EpisodeInput" } }
     EpisodeInput:
       type: object
-      required: [url]
+      description: "An empty or missing url makes an episode known by its name only (grey, nothing to play); setting the url later fills it in."
       properties:
         number: { type: integer, nullable: true }
         name: { type: string, nullable: true }
         url: { type: string }
         runtime_min: { type: integer, nullable: true }
+        resolution: { type: integer, nullable: true, description: "The height of the picture of the recording in pixels" }
         poster_file: { type: string, nullable: true, description: "Image of the episode (otherwise the series image is used)" }
         preview_file: { type: string, nullable: true, description: "GIF preview of the episode" }
     MediaFile:

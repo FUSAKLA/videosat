@@ -10,12 +10,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"katalog/internal/importer/csfd"
-	"katalog/internal/importer/prehraj"
-	"katalog/internal/importer/titles"
-	"katalog/internal/importer/tmdb"
-	"katalog/internal/model"
-	"katalog/internal/tasks"
+	"videosat/internal/importer/csfd"
+	"videosat/internal/importer/prehraj"
+	"videosat/internal/importer/titles"
+	"videosat/internal/importer/tmdb"
+	"videosat/internal/model"
+	"videosat/internal/tasks"
 )
 
 // linkService is a service whose TMDB is a fake that knows the series 9 and the film 603.

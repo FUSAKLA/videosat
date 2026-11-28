@@ -47,7 +47,9 @@ type Show struct {
 	Description string
 	Rating      int // percent, 0 = not rated
 	Tags        []string
-	Seasons     []Season
+	// Pictures are the addresses of the pictures of the page (og:image), the stills of the film (landscape) before the poster.
+	Pictures []string
+	Seasons  []Season
 	// Episodes are the episodes of a series that has no list of seasons (one season): the page lists them with "(E01)".
 	Episodes []Episode
 }
@@ -117,6 +119,49 @@ func anchors(block string) []string {
 		}
 	}
 	return out
+}
+
+var (
+	reOGImage = regexp.MustCompile(`<meta property="og:image" content="([^"]+)"`)
+	reLDImage = regexp.MustCompile(`"image":"([^"]+)"`)
+	reWidth   = regexp.MustCompile(`/cache/resized/w\d+/`)
+)
+
+// pictureWidth is the width the pictures are taken in (the server makes w420, w936 and others of every picture).
+const pictureWidth = "/cache/resized/w936/"
+
+// pictures lists the pictures of the page: the stills ("/photos/", landscape, fit the 16:9 tiles) first, then the poster. A title
+// without a picture names the logo of the site (og:image) or an empty-image.svg, which are not pictures of the title: only what
+// lies in the film images is taken.
+func pictures(page string) []string {
+	var stills, posters []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		u := html.UnescapeString(strings.ReplaceAll(raw, `\/`, "/"))
+		if strings.HasPrefix(u, "//") {
+			u = "https:" + u
+		}
+		if !strings.HasPrefix(u, "https://") || !strings.Contains(u, "/files/images/film/") {
+			return
+		}
+		u = reWidth.ReplaceAllString(u, pictureWidth)
+		if seen[u] {
+			return
+		}
+		seen[u] = true
+		if strings.Contains(u, "/photos/") {
+			stills = append(stills, u)
+		} else {
+			posters = append(posters, u)
+		}
+	}
+	for _, m := range reOGImage.FindAllStringSubmatch(page, -1) {
+		add(m[1])
+	}
+	for _, m := range reLDImage.FindAllStringSubmatch(page, -1) {
+		add(m[1])
+	}
+	return append(stills, posters...)
 }
 
 // ParseTitle reads the page of a film or a series (the overview page); pageURL is where it was read from.
@@ -199,6 +244,7 @@ func ParseTitle(page []byte, pageURL string) (Show, error) {
 			sh.Directors = append(sh.Directors, html.UnescapeString(strings.ReplaceAll(n[1], `\"`, `"`)))
 		}
 	}
+	sh.Pictures = pictures(s)
 	if l := reList.FindStringSubmatch(s); l != nil && sh.Series {
 		sh.Seasons = parseSeasons(l[1])
 		if len(sh.Seasons) == 0 {
@@ -304,7 +350,7 @@ type Client struct {
 
 // NewClient makes a client with the usual pause.
 func NewClient() *Client {
-	return &Client{HTTP: &http.Client{Timeout: 20 * time.Second}, Pause: 2 * time.Second, UserAgent: "katalog-home (personal film catalogue; reads single pages the owner links to)"}
+	return &Client{HTTP: &http.Client{Timeout: 20 * time.Second}, Pause: 2 * time.Second, UserAgent: "videosat-home (personal film catalogue; reads single pages the owner links to)"}
 }
 
 const maxPageBytes = 4 << 20

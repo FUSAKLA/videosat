@@ -3,6 +3,7 @@ package catalog
 
 import (
 	"bytes"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,15 +12,18 @@ import (
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
 
-	"katalog/internal/model"
+	"videosat/internal/model"
 )
 
 type Item struct {
 	model.Title
 	SeasonCount  int
-	EpisodeCount int
+	EpisodeCount int     // the episodes that can be played
+	MissingCount int     // the episodes known by their name only (no recording yet)
 	PlayURL      *string // film/video: link to play; nil for a series (random episode via the API)
 	search       string
+	words        []string // the words of the name and the original name (folded): what a fuzzy search compares
+	nameF, origF string   // the name and the original name without diacritics and letter case (for the relevance of a search)
 	sortKey      []byte
 	tagSet       map[string]struct{}
 	bands        uint8
@@ -54,6 +58,9 @@ type epRef struct {
 type Settings struct {
 	Theme      string
 	Paging     string // pages | scroll
+	TileCols   int    // tiles in a row of the catalog
+	UIScale    int    // size of the text and the controls in percent
+	CollApart  bool   // the titles of a collection are listed on their own as well
 	Background *string
 }
 
@@ -66,7 +73,7 @@ type Catalog struct {
 func New() *Catalog {
 	c := &Catalog{}
 	c.cur.Store(Build(nil))
-	c.settings.Store(&Settings{Theme: "dark", Paging: "pages"})
+	c.settings.Store(&Settings{Theme: "dark", Paging: "pages", TileCols: 7, UIScale: 100})
 	return c
 }
 
@@ -82,7 +89,9 @@ func Build(titles []model.Title) *Snapshot {
 	s := &Snapshot{byID: make(map[int64]*Item, len(titles)), byEp: map[int64]epRef{}}
 	for _, t := range titles {
 		it := &Item{Title: t, tagSet: make(map[string]struct{}, len(t.Tags)), bands: t.Bands()}
-		it.search = model.Fold(t.Name + " " + deref(t.OriginalName) + " " + deref(t.Description) + " " + strings.Join(t.Collections, " ") + " " + deref(t.Director) + " " + strings.Join(t.Tags, " "))
+		it.nameF, it.origF = model.Fold(t.Name), model.Fold(deref(t.OriginalName))
+		it.words = foldedWords(it.nameF + " " + it.origF + " " + model.Fold(strings.Join(t.Collections, " ")) + " " + model.Fold(deref(t.Director)))
+		it.search = model.Fold(t.Name + " " + deref(t.OriginalName) + " " + deref(t.Description) + " " + strings.Join(t.Collections, " ") + " " + deref(t.Director) + " " + deref(t.Country) + " " + strings.Join(t.Tags, " "))
 		for _, c := range t.Collections {
 			it.colls = append(it.colls, collRef{c, model.Fold(c)})
 		}
@@ -92,6 +101,10 @@ func Build(titles []model.Title) *Snapshot {
 		}
 		for _, se := range t.Seasons {
 			for _, e := range se.Episodes {
+				if e.Missing() { // known by its name only: nothing to play, nothing to suggest
+					it.MissingCount++
+					continue
+				}
 				name := "Díl " + strconv.Itoa(e.Number)
 				if e.Name != nil {
 					name = *e.Name
@@ -105,6 +118,7 @@ func Build(titles []model.Title) *Snapshot {
 		for _, se := range t.Seasons {
 			it.EpisodeCount += len(se.Episodes)
 		}
+		it.EpisodeCount -= it.MissingCount // only the episodes that can be played count
 		s.items = append(s.items, it)
 		s.byID[t.ID] = it
 	}
@@ -198,12 +212,15 @@ func (s *Snapshot) Episode(id int64) (*Item, *model.Episode) {
 func (s *Snapshot) Len() int { return len(s.items) }
 
 type Query struct {
-	Type string
-	Tags []string
-	Lang string
-	Dur  string
-	Q    string
-	Sort string
+	Type   string
+	Types  []string // any of these types (when set, Type is not used)
+	Unseen bool     // only the titles that were not seen yet
+	Fuzzy  bool     // the search tolerates typing mistakes (it only compares the names, not the descriptions)
+	Tags   []string
+	Lang   string
+	Dur    string
+	Q      string
+	Sort   string
 	// Collection limits the list to one collection (compared without diacritics and letter case).
 	Collection string
 	// PinnedFirst puts the pinned titles before the others (each group in the Sort order).
@@ -224,7 +241,13 @@ func (q *Query) match(it *Item, skip dimension, folded string, band uint8) bool 
 	if q.Collection != "" && it.CollectionNamed(q.Collection) == "" {
 		return false
 	}
-	if skip != dimType && q.Type != "" && it.Type != q.Type {
+	if skip != dimType && len(q.Types) > 0 && !slices.Contains(q.Types, it.Type) {
+		return false
+	}
+	if skip != dimType && len(q.Types) == 0 && q.Type != "" && it.Type != q.Type {
+		return false
+	}
+	if q.Unseen && it.Seen {
 		return false
 	}
 	if skip != dimLang && q.Lang != "" && deref(it.AudioLang) != q.Lang {
@@ -240,8 +263,13 @@ func (q *Query) match(it *Item, skip dimension, folded string, band uint8) bool 
 			}
 		}
 	}
-	if folded != "" && !contains(it.search, folded) {
-		return false
+	if folded != "" {
+		if q.Fuzzy {
+			return fuzzyMatch(it, foldedWords(folded))
+		}
+		if !contains(it.search, folded) {
+			return false
+		}
 	}
 	return true
 }
@@ -409,25 +437,175 @@ type Suggestion struct {
 	URL      *string // episode only: the link to play
 }
 
-// Suggest returns at most limit matches (ignoring diacritics and letter case): titles first
-// (a match at the beginning of the name first), then episodes.
-func (s *Snapshot) Suggest(q string, limit int) []Suggestion {
+// SortForCatalog puts the titles in the order of the catalog: the pinned ones first, then the ones that are being watched (neither new nor
+// finished: watch is the progress in percent by the id of the title), then by how many times they were played, and the rest in the
+// order the list already has (alphabetical). The sort is stable.
+func SortForCatalog(items []*Item, watch map[int64]int) {
+	partly := func(it *Item) bool { w := watch[it.ID]; return w > 0 && w < 100 }
+	slices.SortStableFunc(items, func(a, b *Item) int {
+		switch {
+		case a.Pinned != b.Pinned:
+			if a.Pinned {
+				return -1
+			}
+			return 1
+		case partly(a) != partly(b):
+			if partly(a) {
+				return -1
+			}
+			return 1
+		case a.PlayCount != b.PlayCount:
+			return b.PlayCount - a.PlayCount
+		}
+		return 0
+	})
+}
+
+// NameKeys are the keys that sort the names in the Czech alphabet (compare them with bytes.Compare).
+func NameKeys(names []string) [][]byte {
+	col := collate.New(language.Czech)
+	var buf collate.Buffer
+	out := make([][]byte, len(names))
+	for i, n := range names {
+		out[i] = append([]byte(nil), col.KeyFromString(&buf, n)...)
+	}
+	return out
+}
+
+// foldedWords splits a folded text into its words (letters and digits).
+func foldedWords(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') })
+}
+
+// maxEdits is how many mistakes (a letter more, less, other or swapped) a word of n letters may have and still be taken for the searched one.
+func maxEdits(n int) int {
+	switch {
+	case n < 4:
+		return 0
+	case n < 9:
+		return 1
+	}
+	return 2
+}
+
+// editDistance is the number of edits that turn a into b (insert, delete, change, swap of two neighbours).
+func editDistance(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	d := make([][]int, len(ra)+1)
+	for i := range d {
+		d[i] = make([]int, len(rb)+1)
+		d[i][0] = i
+	}
+	for j := range d[0] {
+		d[0][j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			d[i][j] = min(d[i-1][j]+1, d[i][j-1]+1, d[i-1][j-1]+cost)
+			if i > 1 && j > 1 && ra[i-1] == rb[j-2] && ra[i-2] == rb[j-1] {
+				d[i][j] = min(d[i][j], d[i-2][j-2]+1)
+			}
+		}
+	}
+	return d[len(ra)][len(rb)]
+}
+
+// fuzzyMatch tells whether every word of the search (folded) is like a word of the title or the beginning of one: a typing mistake
+// ("muninci" for "Mumínci") or a half written word still finds it.
+func fuzzyMatch(it *Item, qwords []string) bool {
+	for _, q := range qwords {
+		n := len([]rune(q))
+		ok := false
+		for _, w := range it.words {
+			rw := []rune(w)
+			head := w
+			if len(rw) > n { // the beginning of the word as long as the search
+				head = string(rw[:n])
+			}
+			if editDistance(q, w) <= maxEdits(n) || editDistance(q, head) <= maxEdits(n) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return len(qwords) > 0
+}
+
+// wordStart tells whether the folded text starts with q or has a word that does.
+func wordStart(text, q string) bool {
+	if text == "" || q == "" {
+		return false
+	}
+	if strings.HasPrefix(text, q) {
+		return true
+	}
+	return strings.Contains(text, " "+q) || strings.Contains(text, "-"+q) || strings.Contains(text, "("+q)
+}
+
+// relevance says how well a title matches the searched text (folded): 0 the name begins with it, 1 a word of the name does, 2 the
+// original name begins with it (or a word of it), 3 it is in the name, 4 in the original name, 5 only somewhere else (the description,
+// the director, the tags…).
+func relevance(it *Item, q string) int {
+	switch {
+	case strings.HasPrefix(it.nameF, q):
+		return 0
+	case wordStart(it.nameF, q):
+		return 1
+	case wordStart(it.origF, q):
+		return 2
+	case strings.Contains(it.nameF, q):
+		return 3
+	case strings.Contains(it.origF, q):
+		return 4
+	}
+	return 5
+}
+
+// SortByRelevance orders the titles by how well they match the searched text: the name before the original name before the rest
+// of the text. Titles that match equally well keep the order they have (the order of the catalog). The sort is stable.
+func SortByRelevance(items []*Item, q string) {
+	f := model.Fold(strings.TrimSpace(q))
+	if f == "" {
+		return
+	}
+	rank := make(map[*Item]int, len(items))
+	for _, it := range items {
+		rank[it] = relevance(it, f)
+	}
+	slices.SortStableFunc(items, func(a, b *Item) int { return rank[a] - rank[b] })
+}
+
+// Suggest returns at most limit matches (ignoring diacritics and letter case): the titles in the order of the catalog
+// (the better match of the name first, then SortForCatalog; watch is the progress of the titles, may be nil), then the episodes.
+func (s *Snapshot) Suggest(q string, limit int, watch map[int64]int) []Suggestion {
 	f := model.Fold(strings.TrimSpace(q))
 	if f == "" || limit <= 0 {
 		return nil
 	}
-	var prefix, rest []*Item
+	var titles []*Item
 	for _, it := range s.items {
-		switch {
-		case strings.HasPrefix(model.Fold(it.Name), f):
-			prefix = append(prefix, it)
-		case contains(it.search, f):
-			rest = append(rest, it)
+		if contains(it.search, f) {
+			titles = append(titles, it)
 		}
 	}
-	sortItems(prefix, "name", false)
-	sortItems(rest, "name", false)
-	titles := append(prefix, rest...)
+	if len(titles) == 0 { // nothing exact: the titles that are like what was typed (a mistake in it)
+		qw := foldedWords(f)
+		for _, it := range s.items {
+			if fuzzyMatch(it, qw) {
+				titles = append(titles, it)
+			}
+		}
+	}
+	sortItems(titles, "name", false)
+	SortForCatalog(titles, watch)
+	SortByRelevance(titles, q)
 	maxTitles := min(len(titles), max(limit-2, (limit+1)/2))
 	out := make([]Suggestion, 0, limit)
 	for _, it := range titles[:maxTitles] {

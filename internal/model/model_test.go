@@ -80,9 +80,9 @@ func TestTitleValidate(t *testing.T) {
 				in.Tags = append(in.Tags, strings.Repeat("a", i+1))
 			}
 		}, "tags"},
-		{"episode without url", func(in *TitleInput) {
+		{"episode with a bad url", func(in *TitleInput) {
 			in.Type, in.URL, in.RuntimeMin = TypeSeries, nil, nil
-			in.Seasons = []SeasonInput{{Episodes: []EpisodeInput{{}}}}
+			in.Seasons = []SeasonInput{{Episodes: []EpisodeInput{{URL: "ftp://x"}}}}
 		}, "seasons[0].episodes[0].url"},
 		{"duplicate season numbers", func(in *TitleInput) {
 			in.Type, in.URL, in.RuntimeMin = TypeSeries, nil, nil
@@ -111,4 +111,12 @@ func TestNormalizeDedupesTagsAndLangs(t *testing.T) {
 	in.Normalize()
 	assert.Equal(t, []string{"pohádky"}, in.Tags)
 	assert.Equal(t, []string{"cs", "en"}, in.SubtitleLangs)
+}
+
+func TestPrehrajToAndPrehrajtoCzAreTheSameSource(t *testing.T) {
+	for _, u := range []string{"https://prehraj.to/x/1", "https://prehrajto.cz/x/1", "https://www.prehrajto.cz/x/1", "https://cdn.prehraj.to/y"} {
+		assert.Equal(t, "prehrajto", SourceOf(u), u)
+	}
+	assert.Equal(t, SourceOther, SourceOf("https://example.org/prehraj.to"))
+	assert.False(t, IsPrehrajHost("evilprehraj.to"), "only the domain and its subdomains")
 }

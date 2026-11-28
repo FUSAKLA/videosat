@@ -20,9 +20,9 @@ import (
 
 	_ "golang.org/x/image/webp"
 
-	"katalog/internal/config"
-	"katalog/internal/db"
-	"katalog/internal/model"
+	"videosat/internal/config"
+	"videosat/internal/db"
+	"videosat/internal/model"
 )
 
 var (

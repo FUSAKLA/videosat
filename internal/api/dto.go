@@ -1,8 +1,8 @@
 package api
 
 import (
-	"katalog/internal/catalog"
-	"katalog/internal/model"
+	"videosat/internal/catalog"
+	"videosat/internal/model"
 )
 
 type titleSummary struct {
@@ -28,8 +28,10 @@ type episodeDTO struct {
 	ID          int64   `json:"id"`
 	Number      int     `json:"number"`
 	Name        *string `json:"name"`
-	URL         string  `json:"url"`
+	URL         *string `json:"url"` // null: known by its name only, no recording yet
+	Missing     bool    `json:"missing"`
 	RuntimeMin  *int    `json:"runtime_min"`
+	Resolution  *int    `json:"resolution"` // the height of the picture in pixels, null = not known
 	PosterFile  *string `json:"poster_file"`
 	PosterURL   *string `json:"poster_url"`
 	PreviewFile *string `json:"preview_file"`
@@ -49,12 +51,16 @@ type titleDetail struct {
 	Description   *string     `json:"description"`
 	SubtitleLangs []string    `json:"subtitle_langs"`
 	URL           *string     `json:"url"`
+	Resolution    *int        `json:"resolution"` // film/video: the height of the picture of the recording in pixels, null = not known
 	Source        string      `json:"source"`
 	CsfdURL       *string     `json:"csfd_url"`
 	PosterFile    *string     `json:"poster_file"`
 	PreviewFile   *string     `json:"preview_file"`
 	Collections   []string    `json:"collections"`
 	Director      *string     `json:"director"`
+	Country       *string     `json:"country"`
+	Seen          bool        `json:"seen"`
+	Locked        bool        `json:"locked"` // the importer leaves the title alone
 	LastEpisodeID *int64      `json:"last_episode_id"`
 	Seasons       []seasonDTO `json:"seasons"`
 }
@@ -77,7 +83,11 @@ func summaryOf(it *catalog.Item) titleSummary {
 }
 
 func episodeOf(e model.Episode) episodeDTO {
-	return episodeDTO{ID: e.ID, Number: e.Number, Name: e.Name, URL: e.URL, RuntimeMin: e.RuntimeMin,
+	var u *string
+	if !e.Missing() {
+		u = &e.URL
+	}
+	return episodeDTO{ID: e.ID, Number: e.Number, Name: e.Name, URL: u, Missing: e.Missing(), RuntimeMin: e.RuntimeMin, Resolution: e.Resolution,
 		PosterFile: e.PosterFile, PosterURL: mediaURL(e.PosterFile), PreviewFile: e.PreviewFile, PreviewURL: mediaURL(e.PreviewFile)}
 }
 
@@ -92,8 +102,8 @@ func seasonOf(s model.Season) seasonDTO {
 func detailOf(it *catalog.Item) titleDetail {
 	d := titleDetail{
 		titleSummary: summaryOf(it), OriginalName: it.OriginalName, Description: it.Description,
-		SubtitleLangs: it.SubtitleLangs, URL: it.URL, Source: it.Source, CsfdURL: it.CsfdURL,
-		PosterFile: it.PosterFile, PreviewFile: it.PreviewFile, Collections: nonNil(it.Collections), Director: it.Director, LastEpisodeID: it.LastEpisodeID, Seasons: make([]seasonDTO, len(it.Seasons)),
+		SubtitleLangs: it.SubtitleLangs, URL: it.URL, Resolution: it.Resolution, Source: it.Source, CsfdURL: it.CsfdURL,
+		PosterFile: it.PosterFile, PreviewFile: it.PreviewFile, Collections: nonNil(it.Collections), Director: it.Director, Country: it.Country, Seen: it.Seen, Locked: it.Locked, LastEpisodeID: it.LastEpisodeID, Seasons: make([]seasonDTO, len(it.Seasons)),
 	}
 	for i, s := range it.Seasons {
 		d.Seasons[i] = seasonOf(s)

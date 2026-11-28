@@ -7,12 +7,23 @@ import (
 	"path/filepath"
 	"strings"
 
-	"katalog/internal/importer/titles"
-	"katalog/internal/model"
+	"videosat/internal/importer/titles"
+	"videosat/internal/model"
 )
 
 // ErrDuplicate means the link of a new title is already in the catalog.
 var ErrDuplicate = errors.New("the link is already in the catalog")
+
+// DuplicateError is ErrDuplicate with the title that has the link already (ID 0 when not known).
+type DuplicateError struct {
+	ID   int64
+	Name string
+}
+
+func (e *DuplicateError) Error() string {
+	return fmt.Sprintf("the link is already the one of %q", e.Name)
+}
+func (e *DuplicateError) Is(target error) bool { return target == ErrDuplicate }
 
 // Sink is where the found titles go: the catalog.
 type Sink interface {
@@ -71,6 +82,17 @@ func (im *Images) Poster(filmID int) string {
 // Preview uploads the animated preview of a film (recording) and returns its media file ("" when there is none).
 func (im *Images) Preview(filmID int) string {
 	return im.upload(im.previewsDir, fmt.Sprintf("%d.gif", filmID), model.KindPreview)
+}
+
+// Files are the media files this upload stored.
+func (im *Images) Files() []string {
+	var out []string
+	for _, f := range im.uploaded {
+		if f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // Errors returns the upload errors as one note ("" when there were none).

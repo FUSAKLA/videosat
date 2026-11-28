@@ -14,14 +14,15 @@ import (
 )
 
 const (
-	MaxTags     = 20
-	maxURLLen   = 2000
-	maxNameLen  = 200
-	maxDescLen  = 2000
-	maxTagLen   = 40
-	maxNumber   = 9999
-	maxRuntime  = 600
-	SourceOther = "other"
+	MaxTags       = 20
+	maxURLLen     = 2000
+	maxNameLen    = 200
+	maxDescLen    = 2000
+	maxTagLen     = 40
+	maxNumber     = 9999
+	maxRuntime    = 600
+	maxResolution = 8640 // the height of a picture in pixels (8K is 4320)
+	SourceOther   = "other"
 )
 
 var langRe = regexp.MustCompile(`^[a-z]{2}$`)
@@ -56,6 +57,17 @@ func Fold(s string) string {
 	return out
 }
 
+// IsPrehrajHost tells whether the host is prehraj.to (the same service is also on prehrajto.cz) or one of their subdomains.
+func IsPrehrajHost(h string) bool {
+	h = strings.ToLower(h)
+	for _, d := range []string{"prehraj.to", "prehrajto.cz"} {
+		if h == d || strings.HasSuffix(h, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
 // SourceOf derives the video source from the URL host.
 func SourceOf(rawURL string) string {
 	u, err := url.Parse(rawURL)
@@ -64,7 +76,7 @@ func SourceOf(rawURL string) string {
 	}
 	h := strings.ToLower(u.Hostname())
 	switch {
-	case h == "prehraj.to" || strings.HasSuffix(h, ".prehraj.to"):
+	case IsPrehrajHost(h):
 		return "prehrajto"
 	case h == "dafilms.cz" || h == "dafilms.com" || strings.HasSuffix(h, ".dafilms.cz") || strings.HasSuffix(h, ".dafilms.com"):
 		return "dafilms"
@@ -111,6 +123,7 @@ func (in *TitleInput) Normalize() {
 	in.CsfdURL = trimPtr(in.CsfdURL)
 	in.Collections = normList(in.Collections, func(s string) string { return strings.Join(strings.Fields(s), " ") })
 	in.Director = trimPtr(in.Director)
+	in.Country = trimPtr(in.Country)
 	in.PosterFile = trimPtr(in.PosterFile)
 	in.PreviewFile = trimPtr(in.PreviewFile)
 	in.Tags = normList(in.Tags, NormalizeTag)
@@ -175,6 +188,9 @@ func (in *TitleInput) Validate() FieldErrors {
 	if !inRange(in.CsfdPercent, 0, 100) {
 		fe["csfd_percent"] = "musí být 0–100"
 	}
+	if in.Country != nil && len([]rune(*in.Country)) > 100 {
+		fe["country"] = "nejvýš 100 znaků"
+	}
 	if in.Director != nil && len([]rune(*in.Director)) > 200 {
 		fe["director"] = "nejvýše 200 znaků"
 	}
@@ -188,6 +204,9 @@ func (in *TitleInput) Validate() FieldErrors {
 	}
 	if !inRange(in.RuntimeMin, 1, maxRuntime) {
 		fe["runtime_min"] = "musí být 1–600"
+	}
+	if !inRange(in.Resolution, 1, maxResolution) {
+		fe["resolution"] = "musí být 1–8640"
 	}
 	if len(in.Tags) > MaxTags {
 		fe["tags"] = "nejvýše 20 štítků"
@@ -279,12 +298,14 @@ func (e *EpisodeInput) validate(prefix string, fe FieldErrors) {
 	if e.Name != nil && utf8.RuneCountInString(*e.Name) > maxNameLen {
 		fe[key("name")] = "nejvýše 200 znaků"
 	}
-	if e.URL == "" {
-		fe[key("url")] = "povinné"
+	if e.URL == "" { // an episode without a source (known by its name only) is fine
 	} else if !validURL(e.URL) {
 		fe[key("url")] = "musí být adresa http nebo https (do 2000 znaků)"
 	}
 	if !inRange(e.RuntimeMin, 1, maxRuntime) {
 		fe[key("runtime_min")] = "musí být 1–600"
+	}
+	if !inRange(e.Resolution, 1, maxResolution) {
+		fe[key("resolution")] = "musí být 1–8640"
 	}
 }

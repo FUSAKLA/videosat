@@ -49,7 +49,8 @@ func TestCsfdBadgeThresholds(t *testing.T) {
 
 func TestLangChip(t *testing.T) {
 	assert.Equal(t, "CZ", langChip(ptr("cs"), false))
-	assert.Equal(t, "CZ dabing", langChip(ptr("cs"), true))
+	assert.Equal(t, "CZ", langChip(ptr("cs"), true), "dubbing is not said, the language is enough")
+	assert.Equal(t, "SK", langChip(ptr("sk"), true))
 	assert.Equal(t, "EN", langChip(ptr("en"), false))
 	assert.Equal(t, "", langChip(nil, true))
 }

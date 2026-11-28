@@ -4,16 +4,19 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
-	"katalog/internal/auth"
-	"katalog/internal/config"
-	"katalog/internal/db"
-	"katalog/internal/media"
-	"katalog/internal/model"
-	"katalog/internal/settings"
-	"katalog/internal/videodl"
+	"videosat/internal/auth"
+	"videosat/internal/config"
+	"videosat/internal/db"
+	"videosat/internal/media"
+	"videosat/internal/model"
+	"videosat/internal/settings"
+	"videosat/internal/tlsutil"
+	"videosat/internal/videodl"
 )
 
 // ---- tags ----
@@ -115,14 +118,18 @@ type settingsTab struct{ Label, Href, Key string }
 
 type settingsPageData struct {
 	adminBase
-	Section string // the page shown: prehled, server, vzhled, videa, tmdb or pristup
-	Tabs    []settingsTab
-	Stats   db.Stats
-	Version string
-	Theme   string
-	Paging  string
-	Free    string
-	Media   string
+	Section   string // the page shown: prehled, server, vzhled, videa, tmdb or pristup
+	Tabs      []settingsTab
+	Stats     db.Stats
+	Version   string
+	Theme     string
+	Paging    string
+	TileCols  int
+	UIScale   int
+	UIScales  []int
+	CollApart bool
+	Free      string
+	Media     string
 	// the backgrounds: the tiles, whether one is in use and the limits of the upload
 	Items      []mediaView
 	Background bool
@@ -142,6 +149,9 @@ type settingsPageData struct {
 	// TMDB: shown when the importer runs; TMDBHint is the end of the saved key (never the whole key)
 	TMDB     bool
 	TMDBHint string
+	HTTPS    httpsView
+	// Firecrawl: the end of the saved key (never the whole key)
+	FirecrawlHint string
 }
 
 type settingsGroup struct {
@@ -212,8 +222,8 @@ func (p *Pages) settingsPage(w http.ResponseWriter, r *http.Request, sid string)
 			}
 		}
 	}
-	var tmdbHint string
-	if p.Importer != nil {
+	var tmdbHint, fcHint string
+	if p.importer() != nil {
 		if k, ok, err := p.Store.Setting(r.Context(), db.SettingTMDBKey); err != nil {
 			p.serverError(w, r, sid, err)
 			return
@@ -224,16 +234,22 @@ func (p *Pages) settingsPage(w http.ResponseWriter, r *http.Request, sid string)
 		} else if p.Cfg.TMDBKey != "" {
 			tmdbHint = keyHint(p.Cfg.TMDBKey)
 		}
+		if k, ok, err := p.Store.Setting(r.Context(), db.SettingFirecrawlKey); err != nil {
+			p.serverError(w, r, sid, err)
+			return
+		} else if ok && k != "" {
+			fcHint = keyHint(k)
+		}
 	}
 	tabs := []settingsTab{{"Přehled", "/admin/settings", "prehled"}}
 	if len(groups) > 0 {
 		tabs = append(tabs, settingsTab{"Server a limity", "/admin/settings/server", "server"})
 	}
 	tabs = append(tabs, settingsTab{"Vzhled a pozadí", "/admin/settings/vzhled", "vzhled"}, settingsTab{"Videa", "/admin/settings/videa", "videa"})
-	if p.Importer != nil {
-		tabs = append(tabs, settingsTab{"TMDB", "/admin/settings/tmdb", "tmdb"})
+	if p.importer() != nil {
+		tabs = append(tabs, settingsTab{"Klíče (TMDB, Firecrawl)", "/admin/settings/tmdb", "tmdb"})
 	}
-	tabs = append(tabs, settingsTab{"Přístup", "/admin/settings/pristup", "pristup"})
+	tabs = append(tabs, settingsTab{"HTTPS", "/admin/settings/https", "https"}, settingsTab{"Přístup", "/admin/settings/pristup", "pristup"})
 	known := false
 	for _, t := range tabs {
 		known = known || t.Key == section
@@ -242,10 +258,10 @@ func (p *Pages) settingsPage(w http.ResponseWriter, r *http.Request, sid string)
 		http.NotFound(w, r)
 		return
 	}
-	p.render(w, http.StatusOK, "admin_settings.html", settingsPageData{Section: section, Tabs: tabs, Video: vs, PINMin: auth.MinPINLen, Groups: groups, Pending: pending, AdminOpen: p.Auth.Open(), APIOpen: p.Auth.APIOpen(), CanRestart: p.Settings != nil && p.Settings.CanRestart(), TMDB: p.Importer != nil, TMDBHint: tmdbHint,
+	p.render(w, http.StatusOK, "admin_settings.html", settingsPageData{Section: section, Tabs: tabs, Video: vs, PINMin: auth.MinPINLen, Groups: groups, Pending: pending, AdminOpen: p.Auth.Open(), APIOpen: p.Auth.APIOpen(), CanRestart: p.Settings != nil && p.Settings.CanRestart(), TMDB: p.importer() != nil, TMDBHint: tmdbHint, FirecrawlHint: fcHint, HTTPS: p.httpsView(r),
 		Items: items, Background: bg, Limits: p.limitHints(),
 		adminBase: p.base(r, sid, "Nastavení", "settings"), Stats: st, Version: p.Version,
-		Theme: p.Catalog.Settings().Theme, Paging: p.Catalog.Settings().Paging, Free: kb(st.DiskFree), Media: kb(st.MediaBytes),
+		Theme: p.Catalog.Settings().Theme, Paging: p.Catalog.Settings().Paging, TileCols: p.Catalog.Settings().TileCols, UIScale: p.Catalog.Settings().UIScale, UIScales: db.UIScales, CollApart: p.Catalog.Settings().CollApart, Free: kb(st.DiskFree), Media: kb(st.MediaBytes),
 	})
 }
 
@@ -304,8 +320,8 @@ func keyHint(k string) string {
 // settingsTMDB saves the TMDB key (empty or "remove" switches the lookups off); it takes effect at once.
 func (p *Pages) settingsTMDB(w http.ResponseWriter, r *http.Request, sid string) {
 	const back = "/admin/settings/tmdb"
-	if p.Importer == nil {
-		redirectErr(w, r, back, "Importér je vypnutý (KATALOG_IMPORT).")
+	if p.importer() == nil {
+		redirectErr(w, r, back, "Importér je vypnutý (VIDEOSAT_IMPORT).")
 		return
 	}
 	key := strings.TrimSpace(r.PostFormValue("tmdb_key"))
@@ -325,12 +341,45 @@ func (p *Pages) settingsTMDB(w http.ResponseWriter, r *http.Request, sid string)
 		p.serverError(w, r, sid, err)
 		return
 	}
-	p.Importer.SetTMDBKey(key)
+	p.importer().SetTMDBKey(key)
 	if key == "" {
 		redirectOK(w, r, back, "Klíč k TMDB odebrán")
 		return
 	}
 	redirectOK(w, r, back, "Klíč k TMDB uložen")
+}
+
+// settingsFirecrawl saves the key of Firecrawl (empty or "remove" switches the web search for titles prehraj.to does not know off); it
+// takes effect at once.
+func (p *Pages) settingsFirecrawl(w http.ResponseWriter, r *http.Request, sid string) {
+	const back = "/admin/settings/tmdb"
+	if p.importer() == nil {
+		redirectErr(w, r, back, "Importér je vypnutý (VIDEOSAT_IMPORT).")
+		return
+	}
+	key := strings.TrimSpace(r.PostFormValue("firecrawl_key"))
+	remove := r.PostFormValue("remove") == "1"
+	if key == "" && !remove {
+		redirectErr(w, r, back, "Zadej klíč, nebo zaškrtni odebrání.")
+		return
+	}
+	if remove {
+		key = ""
+	}
+	if len(key) > 512 || strings.ContainsAny(key, " \t\r\n") {
+		redirectErr(w, r, back, "Klíč je neplatný (bez mezer, nejvýš 512 znaků).")
+		return
+	}
+	if err := p.Store.SetSetting(r.Context(), db.SettingFirecrawlKey, key); err != nil {
+		p.serverError(w, r, sid, err)
+		return
+	}
+	p.importer().SetFirecrawlKey(key)
+	if key == "" {
+		redirectOK(w, r, back, "Klíč k Firecrawl odebrán")
+		return
+	}
+	redirectOK(w, r, back, "Klíč k Firecrawl uložen")
 }
 
 // settingsCheck tells whether a value of an application setting is acceptable, so the form can say it while typing.
@@ -537,5 +586,102 @@ func (p *Pages) settingsSave(w http.ResponseWriter, r *http.Request, sid string)
 	if paging := r.PostFormValue("paging"); err == nil && paging != "" {
 		err = p.Store.SetPaging(r.Context(), paging)
 	}
+	if cols := r.PostFormValue("tile_cols"); err == nil && cols != "" {
+		n, convErr := strconv.Atoi(cols)
+		if convErr != nil {
+			n = 0
+		}
+		err = p.Store.SetTileCols(r.Context(), n)
+	}
+	if v := r.PostFormValue("ui_scale"); err == nil && v != "" {
+		n, convErr := strconv.Atoi(v)
+		if convErr != nil {
+			n = 0
+		}
+		err = p.Store.SetUIScale(r.Context(), n)
+	}
+	if v := r.PostFormValue("coll_titles"); err == nil && v != "" {
+		err = p.Store.SetCollTitles(r.Context(), v)
+	}
 	p.writeResult(w, r, sid, err, "/admin/settings/vzhled", "Uloženo")
+}
+
+// certificate offers the self-signed certificate of the server for download (to install it on a phone or a computer as trusted).
+func (p *Pages) certificate(w http.ResponseWriter, r *http.Request, sid string) {
+	file := filepath.Join(p.Cfg.DataDir, "tls", "cert.pem") // the one the server made (also when it speaks https only after a restart)
+	if _, err := os.Stat(file); err != nil {
+		file = p.CertFile
+	}
+	if file == "" {
+		p.notFound(w, r, sid)
+		return
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		p.notFound(w, r, sid)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+	w.Header().Set("Content-Disposition", `attachment; filename="videosat.crt"`)
+	_, _ = w.Write(b)
+}
+
+// httpsView is what the section HTTPS of the settings shows: whether the server speaks https, its own certificate and the names it has.
+type httpsView struct {
+	Running      bool     // the server speaks https now
+	Own          bool     // there is a certificate made by the server
+	External     bool     // a certificate was given by files: the generated one is not used
+	Hosts        string   // the names and addresses for a new certificate (what is typed in the field)
+	Names        []string // the names and addresses in the certificate that exists
+	Fingerprint  string
+	Expires      string
+	Switched     bool // the setting to use the own certificate is saved
+	NeedsRestart bool // saved, but the server does not speak https yet
+}
+
+func (p *Pages) httpsView(r *http.Request) httpsView {
+	v := httpsView{Running: p.HTTPS, External: p.Cfg.TLSCert != ""}
+	dir := filepath.Join(p.Cfg.DataDir, "tls")
+	if info, ok := tlsutil.Describe(dir); ok {
+		v.Own, v.Names, v.Fingerprint, v.Expires = true, info.Hosts, info.Fingerprint, info.NotAfter.Format("2. 1. 2006")
+	}
+	v.Hosts = strings.Join(v.Names, ", ")
+	if saved, ok, err := p.Store.Setting(r.Context(), "tls_hosts"); err == nil && ok && strings.TrimSpace(saved) != "" {
+		v.Hosts = strings.ReplaceAll(saved, ",", ", ")
+	}
+	if v.Hosts == "" {
+		v.Hosts = strings.Join(tlsutil.Hosts(""), ", ")
+	}
+	if on, ok, err := p.Store.Setting(r.Context(), "tls_self_signed"); err == nil && ok {
+		v.Switched = on == "true"
+	} else {
+		v.Switched = p.Cfg.TLSSelfSigned
+	}
+	v.NeedsRestart = v.Switched && !v.Running && !v.External
+	return v
+}
+
+// settingsHTTPS makes the self-signed certificate for the names typed (or for the machine and its addresses), saves the use of it
+// and tells whether it is in use at once (when the server speaks https already) or after a restart.
+func (p *Pages) settingsHTTPS(w http.ResponseWriter, r *http.Request, sid string) {
+	const back = "/admin/settings/https"
+	if p.Settings == nil {
+		redirectErr(w, r, back, "Nastavení není k dispozici.")
+		return
+	}
+	hosts := tlsutil.Hosts(r.PostFormValue("hosts"))
+	if _, _, _, err := tlsutil.Make(filepath.Join(p.Cfg.DataDir, "tls"), hosts); err != nil {
+		p.Log.Error("self-signed certificate", "error", err)
+		redirectErr(w, r, back, "Certifikát se nepodařilo vytvořit.")
+		return
+	}
+	if err := p.Settings.Save(r.Context(), map[string]string{"tls_self_signed": "true", "tls_hosts": strings.Join(hosts, ",")}); err != nil {
+		p.serverError(w, r, sid, err)
+		return
+	}
+	if p.HTTPS && p.Cfg.TLSCert == "" {
+		redirectOK(w, r, back, "Certifikát vytvořen a už se používá")
+		return
+	}
+	redirectOK(w, r, back, "Certifikát vytvořen. https se zapne po restartu serveru")
 }

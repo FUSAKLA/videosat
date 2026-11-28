@@ -16,11 +16,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"katalog/internal/config"
-	"katalog/internal/db"
-	"katalog/internal/importer/titles"
-	"katalog/internal/media"
-	"katalog/internal/model"
+	"videosat/internal/config"
+	"videosat/internal/db"
+	"videosat/internal/importer/titles"
+	"videosat/internal/media"
+	"videosat/internal/model"
 )
 
 type storeEnv struct {
@@ -189,7 +189,9 @@ func TestStoreSinkSwitchesTheLinksOfAFilmAndOfAnEpisode(t *testing.T) {
 	assert.Equal(t, 91, *got.RuntimeMin, "an existing length is kept")
 
 	err = e.sink.SetTitleURL(ctx, film, other, 0)
-	assert.Equal(t, "Other", duplicateOf(err), "a link that another title has is refused as a duplicate")
+	var dup *db.DuplicateError
+	require.ErrorAs(t, err, &dup, "a link that another title has is refused as a duplicate")
+	assert.Equal(t, "Other", dup.Existing.Name)
 
 	// an episode
 	eu := "https://dafilms.cz/e/1"

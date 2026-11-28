@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"katalog/internal/catalog"
-	"katalog/internal/model"
+	"videosat/internal/catalog"
+	"videosat/internal/model"
 )
 
 // titlesBack is where a bulk action on the list of titles returns to (the query of the list is kept).
@@ -144,6 +144,13 @@ func (p *Pages) bulkPage(w http.ResponseWriter, r *http.Request, sid string) {
 			hidden = append(hidden, [2]string{"title", itoa(id)})
 		}
 		p.confirm(w, r, sid, "Opravdu smazat "+itoa(int64(len(d.IDs)))+" vybraných titulů včetně řad a epizod? Nejde to vrátit.", "/admin/titles/delete", titlesBack(r), hidden...)
+		return
+	case "progress":
+		hidden := make([][2]string, 0, len(d.IDs))
+		for _, id := range d.IDs {
+			hidden = append(hidden, [2]string{"title", itoa(id)})
+		}
+		p.confirm(w, r, sid, "Vynulovat rozkoukanost "+itoa(int64(len(d.IDs)))+" vybraných titulů? Zapomene se, kde jsi skončil a které díly jsi viděl (počet přehrání zůstane).", "/admin/titles/reset-progress", titlesBack(r), hidden...)
 		return
 	case "tag":
 		for _, f := range snap.Facets(catalog.Query{}).Tags {

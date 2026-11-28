@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strconv"
 
-	"katalog/internal/model"
+	"videosat/internal/model"
 )
 
 const (
@@ -35,6 +37,98 @@ func (s *Store) SetPaging(ctx context.Context, paging string) error {
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?, ?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, keyPaging, paging)
+	return err
+}
+
+const (
+	keyTileCols     = "tile_cols"
+	DefaultTileCols = 7
+	MinTileCols     = 4
+	MaxTileCols     = 8
+)
+
+// TileCols is how many tiles a row of the catalog has (fewer = bigger tiles, easier to read from a distance).
+func (s *Store) TileCols(ctx context.Context) (int, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, keyTileCols).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DefaultTileCols, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, convErr := strconv.Atoi(v)
+	if convErr != nil || n < MinTileCols || n > MaxTileCols {
+		return DefaultTileCols, nil
+	}
+	return n, nil
+}
+
+func (s *Store) SetTileCols(ctx context.Context, n int) error {
+	if n < MinTileCols || n > MaxTileCols {
+		return model.FieldErrors{"tile_cols": "musí být od 4 do 8"}
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, keyTileCols, strconv.Itoa(n))
+	return err
+}
+
+const (
+	keyCollTitles     = "coll_titles"
+	CollTitlesGrouped = "grouped" // the titles of a collection are only in its tile
+	CollTitlesApart   = "apart"   // the collection has its tile and its titles are shown on their own as well
+)
+
+// CollTitles tells how the titles of a collection are listed in the catalog (default grouped).
+func (s *Store) CollTitles(ctx context.Context) (string, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, keyCollTitles).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) || v != CollTitlesApart {
+		return CollTitlesGrouped, nil
+	}
+	return v, err
+}
+
+func (s *Store) SetCollTitles(ctx context.Context, v string) error {
+	if v != CollTitlesGrouped && v != CollTitlesApart {
+		return model.FieldErrors{"coll_titles": "musí být grouped nebo apart"}
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, keyCollTitles, v)
+	return err
+}
+
+const (
+	keyUIScale     = "ui_scale"
+	DefaultUIScale = 100
+)
+
+// UIScales are the allowed sizes of the text and the controls of the catalog, in percent of the normal one.
+var UIScales = []int{70, 80, 90, 100, 110, 120}
+
+// UIScale is how big the text and the controls of the catalog are (percent, default 100): a projector far away may need
+// something else than the screen of a computer.
+func (s *Store) UIScale(ctx context.Context) (int, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, keyUIScale).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DefaultUIScale, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if n, convErr := strconv.Atoi(v); convErr == nil && slices.Contains(UIScales, n) {
+		return n, nil
+	}
+	return DefaultUIScale, nil
+}
+
+func (s *Store) SetUIScale(ctx context.Context, n int) error {
+	if !slices.Contains(UIScales, n) {
+		return model.FieldErrors{"ui_scale": "musí být 70, 80, 90, 100, 110 nebo 120"}
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, keyUIScale, strconv.Itoa(n))
 	return err
 }
 
@@ -121,6 +215,7 @@ const (
 	SettingVideoDownload = "video_download"
 	SettingStream        = "stream"
 	SettingTMDBKey       = "tmdb_key"
+	SettingFirecrawlKey  = "firecrawl_key"
 	SettingAdminOpen     = "admin_open" // "1": the administration needs no login
 	SettingAPIOpen       = "api_open"   // "1": the API needs no token
 	SettingPINHash       = "admin_pin_hash"

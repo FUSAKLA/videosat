@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"katalog/internal/catalog"
-	"katalog/internal/db"
-	"katalog/internal/model"
+	"videosat/internal/catalog"
+	"videosat/internal/db"
+	"videosat/internal/model"
 )
 
 const maxList = 2000
@@ -103,7 +103,7 @@ func (s *Server) randomEpisode(w http.ResponseWriter, r *http.Request) {
 	var eps []model.Episode
 	for _, se := range it.Seasons {
 		for _, e := range se.Episodes {
-			if dur == "" || model.BandOf(e.RuntimeMin)&band != 0 {
+			if !e.Missing() && (dur == "" || model.BandOf(e.RuntimeMin)&band != 0) {
 				eps = append(eps, e)
 			}
 		}
@@ -139,7 +139,11 @@ func (s *Server) suggest(w http.ResponseWriter, r *http.Request) {
 		URL       *string `json:"url"`
 	}
 	items := []item{}
-	for _, sg := range s.cat.Snapshot().Suggest(r.URL.Query().Get("q"), limit) {
+	watch, err := s.store.WatchProgress(r.Context())
+	if err != nil {
+		s.log.Warn("watch progress", "error", err) // the order then ignores what is being watched
+	}
+	for _, sg := range s.cat.Snapshot().Suggest(r.URL.Query().Get("q"), limit, watch) {
 		items = append(items, item{Kind: sg.Kind, ID: sg.ID, Title: sg.Title, Subtitle: sg.Subtitle, PosterURL: mediaURL(sg.Poster), URL: sg.URL})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -162,10 +166,10 @@ func (s *Server) searchHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 // clearSearchHistory removes one query (?q=) or, with all=1, the whole history. Open like the history itself (the household
-// shares it, as it shares the pins); a browser page of another origin cannot send it, because it needs the X-Katalog header.
+// shares it, as it shares the pins); a browser page of another origin cannot send it, because it needs the X-Videosat header.
 func (s *Server) clearSearchHistory(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-Katalog") != "1" {
-		writeErrorf(w, http.StatusBadRequest, "bad_request", "Chybí hlavička X-Katalog: 1.")
+	if r.Header.Get("X-Videosat") != "1" {
+		writeErrorf(w, http.StatusBadRequest, "bad_request", "Chybí hlavička X-Videosat: 1.")
 		return
 	}
 	var err error

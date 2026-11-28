@@ -46,21 +46,110 @@ func (s *Store) SetDownload(ctx context.Context, titleID int64, on bool) error {
 			_, err := tx.ExecContext(ctx, `DELETE FROM local_videos WHERE title_id = ? AND status <> 'done'`, titleID)
 			return err
 		}
-		ts := now()
-		if typ == "series" {
-			_, err := tx.ExecContext(ctx, `INSERT INTO local_videos(title_id, episode_id, status, updated_at)
-				SELECT ?, e.id, 'queued', ? FROM episodes e JOIN seasons se ON se.id = e.season_id WHERE se.title_id = ? ORDER BY se.number, e.number
-				ON CONFLICT DO NOTHING`, titleID, ts, titleID)
-			if err != nil {
-				return err
-			}
-		} else if _, err := tx.ExecContext(ctx, `INSERT INTO local_videos(title_id, status, updated_at)
-			SELECT id, 'queued', ? FROM titles WHERE id = ? AND url IS NOT NULL ON CONFLICT DO NOTHING`, ts, titleID); err != nil {
+		if err := queueVideos(ctx, tx, titleID, typ); err != nil {
 			return err
 		}
+		ts := now()
 		_, err := tx.ExecContext(ctx, `UPDATE local_videos SET status = 'queued', error = NULL, updated_at = ? WHERE title_id = ? AND status = 'failed'`, ts, titleID)
 		return err
 	})
+}
+
+// queueVideos queues every video of the title that is not in the list yet (a film needs a link).
+func queueVideos(ctx context.Context, tx *sql.Tx, titleID int64, typ string) error {
+	ts := now()
+	if typ == "series" {
+		_, err := tx.ExecContext(ctx, `INSERT INTO local_videos(title_id, episode_id, status, updated_at)
+			SELECT ?, e.id, 'queued', ? FROM episodes e JOIN seasons se ON se.id = e.season_id WHERE se.title_id = ? AND e.url NOT LIKE 'missing:%' ORDER BY se.number, e.number
+			ON CONFLICT DO NOTHING`, titleID, ts, titleID)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO local_videos(title_id, status, updated_at)
+		SELECT id, 'queued', ? FROM titles WHERE id = ? AND url IS NOT NULL ON CONFLICT DO NOTHING`, ts, titleID)
+	return err
+}
+
+// syncDownloads queues the videos that a title with the download switched on got since (new episodes, a link of a film that
+// had none). It is called after every change of a title or of its episodes.
+func syncDownloads(ctx context.Context, tx *sql.Tx, titleID int64) error {
+	var typ string
+	var on bool
+	if err := tx.QueryRowContext(ctx, `SELECT type, download FROM titles WHERE id = ?`, titleID).Scan(&typ, &on); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if !on {
+		return nil
+	}
+	return queueVideos(ctx, tx, titleID, typ)
+}
+
+// relinkedVideo is called when the link of a film (episodeID 0) or of an episode changed: what was stored or is being stored for it is of
+// the old recording. Its file goes to the trash (the downloader deletes it), the row is dropped (a download that runs finds it gone and
+// throws its file away), and a title with the download on queues the video again under a new id (so no part of the old one is resumed).
+func relinkedVideo(ctx context.Context, tx *sql.Tx, titleID, episodeID int64) error {
+	q, args := `SELECT id, file FROM local_videos WHERE title_id = ? AND episode_id IS NULL`, []any{titleID}
+	if episodeID != 0 {
+		q, args = `SELECT id, file FROM local_videos WHERE episode_id = ?`, []any{episodeID}
+	}
+	var id int64
+	var file sql.NullString
+	if err := tx.QueryRowContext(ctx, q, args...).Scan(&id, &file); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if file.String != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO local_trash(file) VALUES (?) ON CONFLICT DO NOTHING`, file.String); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM local_videos WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return syncDownloads(ctx, tx, titleID)
+}
+
+// TakeTrash returns the stored videos that no longer belong to a title and forgets them (the caller deletes the files).
+func (s *Store) TakeTrash(ctx context.Context) ([]string, error) {
+	var files []string
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT file FROM local_trash`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var f string
+			if err := rows.Scan(&f); err != nil {
+				rows.Close()
+				return err
+			}
+			files = append(files, f)
+		}
+		rows.Close()
+		_, err = tx.ExecContext(ctx, `DELETE FROM local_trash`)
+		return err
+	})
+	return files, err
+}
+
+// ActiveLocalIDs are the ids of the videos that are queued or downloading (their unfinished parts are kept, others can go).
+func (s *Store) ActiveLocalIDs(ctx context.Context) (map[int64]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM local_videos WHERE status IN ('queued', 'downloading')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 // DeleteLocal forgets the finished videos of a title and returns their files so the caller can remove them.
@@ -331,4 +420,60 @@ func (s *Store) DownloadOn(ctx context.Context, titleID int64) (bool, error) {
 		return false, ErrNotFound
 	}
 	return on, err
+}
+
+// AttachLocal records a video file that was put into the video directory by hand (not by the downloader) as the finished local
+// video of an episode (episodeID > 0) or of a film (episodeID = 0, the title must not be a series). A video the episode or the
+// film already had is replaced; its file is returned so the caller can remove it. The link to the original stays as it is.
+func (s *Store) AttachLocal(ctx context.Context, titleID, episodeID int64, file string, bytes int64) (replaced string, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		var typ string
+		if err := tx.QueryRowContext(ctx, `SELECT type FROM titles WHERE id = ?`, titleID).Scan(&typ); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		where, args := `title_id = ? AND episode_id IS NULL`, []any{titleID}
+		if episodeID > 0 {
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM episodes e JOIN seasons se ON se.id = e.season_id WHERE e.id = ? AND se.title_id = ?`, episodeID, titleID).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				return ErrNotFound
+			}
+			where, args = `episode_id = ?`, []any{episodeID}
+		} else if typ == "series" {
+			return errors.New("a series has its videos on the episodes")
+		}
+		var id int64
+		var old sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT id, file FROM local_videos WHERE `+where, args...).Scan(&id, &old)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			var ep any
+			if episodeID > 0 {
+				ep = episodeID
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO local_videos(title_id, episode_id, status, file, bytes, total, updated_at) VALUES (?,?,?,?,?,?,?)`,
+				titleID, ep, LocalDone, file, bytes, bytes, now())
+			return err
+		case err != nil:
+			return err
+		}
+		replaced = old.String
+		_, err = tx.ExecContext(ctx, `UPDATE local_videos SET status = 'done', file = ?, bytes = ?, total = ?, error = NULL, updated_at = ? WHERE id = ?`, file, bytes, bytes, now(), id)
+		return err
+	})
+	return replaced, err
+}
+
+// EpisodeTitleID returns the title an episode belongs to.
+func (s *Store) EpisodeTitleID(ctx context.Context, episodeID int64) (int64, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT se.title_id FROM episodes e JOIN seasons se ON se.id = e.season_id WHERE e.id = ?`, episodeID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return id, err
 }

@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const userAgent = "dafilms-katalog-import/1.0 (osobni pouziti; metadata)"
+const userAgent = "dafilms-videosat-import/1.0 (osobni pouziti; metadata)"
 
 // Fetcher downloads pages politely: it checks robots.txt, waits between
 // requests, stores responses in a cache and slows down on 429/503.

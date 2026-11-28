@@ -10,7 +10,7 @@ import (
 
 func init() { _ = mime.AddExtensionType(".webmanifest", "application/manifest+json") }
 
-// img-src: the snapshots of přehraj.to that preview the seek bar of the player. media-src: the player of the catalog may load a video straight from the CDN of přehraj.to (KATALOG_STREAM).
+// img-src: the snapshots of přehraj.to that preview the seek bar of the player. media-src: the player of the catalog may load a video straight from the CDN of přehraj.to (VIDEOSAT_STREAM).
 const csp = "default-src 'self'; img-src 'self' data: https://thumb.prehrajto.cz; media-src 'self' https://*.premiumcdn.net"
 
 // SecurityHeaders sets the security headers of all responses.
@@ -51,6 +51,13 @@ func Static(fsys http.FileSystem) http.Handler {
 	files := http.FileServer(fsys)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
+		// iOS asks for the icon of the home screen at the root when it does not find (or cannot read) the link of the page
+		if r.URL.Path == "/apple-touch-icon.png" || r.URL.Path == "/apple-touch-icon-precomposed.png" {
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = "/icons/apple-touch-icon.png"
+			files.ServeHTTP(w, r2)
+			return
+		}
 		files.ServeHTTP(w, r)
 	})
 }

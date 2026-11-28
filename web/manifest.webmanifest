@@ -1,11 +1,13 @@
 {
-  "name": "Katalog",
-  "short_name": "Katalog",
+  "name": "Videosat",
+  "short_name": "Videosat",
   "description": "Domácí katalog filmů a seriálů",
   "lang": "cs",
+  "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "background_color": "#131316",
   "theme_color": "#131316",
   "icons": [

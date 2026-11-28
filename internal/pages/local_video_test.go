@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"katalog/internal/videodl"
+	"videosat/internal/videodl"
 )
 
 type fakeVideos struct {
@@ -501,7 +501,7 @@ func TestAdministrationWithoutLogin(t *testing.T) {
 
 	// a stale cookie does not get in the way
 	r = httptest.NewRequest("GET", "/admin/titles", nil)
-	r.AddCookie(&http.Cookie{Name: "katalog_session", Value: "stale"})
+	r.AddCookie(&http.Cookie{Name: "videosat_session", Value: "stale"})
 	rec = httptest.NewRecorder()
 	e.h.ServeHTTP(rec, r)
 	assert.Equal(t, 200, rec.Code)
@@ -524,7 +524,7 @@ func TestAPIWithoutToken(t *testing.T) {
 		r := httptest.NewRequest(method, path, strings.NewReader("{}"))
 		r.Header.Set("Content-Type", "application/json")
 		if hdr != "" {
-			r.Header.Set("X-Katalog", hdr)
+			r.Header.Set("X-Videosat", hdr)
 		}
 		rec := httptest.NewRecorder()
 		e.h.ServeHTTP(rec, r)
@@ -619,12 +619,12 @@ func TestTitleActionsGoToTheQueueAndShowThereWhenTheyFail(t *testing.T) {
 	// the tasks are in the state of the queue page (the importer is not started in this test, so they wait)
 	body := a.getPage("/admin/importer/state.json").Body.String()
 	assert.Contains(t, body, `"tasks":[`)
-	assert.Contains(t, body, `"metadata:`)
+	assert.Contains(t, body, `"update:`, "the old name of the action is an update")
 	assert.NotContains(t, a.getPage("/admin/titles").Body.String(), "rescan-state", "no separate progress on the titles page")
 	assert.Contains(t, a.getPage("/admin/importer").Body.String(), `id="rows"`)
 
-	assert.Contains(t, a.post("/admin/importer/tasks/retry", url.Values{"ids": {"metadata:nope"}}).Body.String(), `"n":0`)
-	assert.Contains(t, a.post("/admin/importer/tasks/dismiss", url.Values{"ids": {"metadata:nope"}}).Body.String(), `"n":0`)
+	assert.Contains(t, a.post("/admin/importer/tasks/retry", url.Values{"ids": {"update:nope"}}).Body.String(), `"n":0`)
+	assert.Contains(t, a.post("/admin/importer/tasks/dismiss", url.Values{"ids": {"update:nope"}}).Body.String(), `"n":0`)
 }
 
 func TestCatalogTileShowsHowFarTheViewerIs(t *testing.T) {
@@ -697,15 +697,13 @@ func TestPlayOfAFilmAndOfASeriesContinuesWhereTheViewerStopped(t *testing.T) {
 	// a series: an episode that was started but not finished is continued, even if only a few seconds in
 	tile := "/play?s=" + itoa(ids["Gama"])
 	assert.Equal(t, "/watch?e=1", player(tile), "nothing was played: the first one")
-	e.get("/play?e=1")
-	report("e=1", "s=4&d=660")
+	report("e=1", "s=4&d=660&p=330&c=1") // played for long enough: it counts
 	assert.Equal(t, "/watch?e=1", player(tile), "started and left: the same episode again, not the next one")
 	assert.Contains(t, e.get("/watch?e=1").Body.String(), `data-start="4"`)
 
 	report("e=1", "s=640&d=660") // watched to the end
 	assert.Equal(t, "/watch?e=2", player(tile), "finished: the next episode")
-	e.get("/play?e=2")
-	report("e=2", "s=300&d=720")
+	report("e=2", "s=300&d=720&p=320&c=1")
 	assert.Equal(t, "/watch?e=2", player(tile), "and an episode in the middle is continued")
 	assert.Contains(t, e.get("/watch?e=2").Body.String(), `data-start="300"`)
 }

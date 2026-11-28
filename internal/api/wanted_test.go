@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"katalog/internal/importer"
+	"videosat/internal/importer"
 )
 
 // withImporter turns the importer on for the test server (it is off by default).

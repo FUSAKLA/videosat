@@ -1,6 +1,7 @@
 package auth
 
 import (
+	cryptotls "crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -168,4 +169,12 @@ func TestASessionStaysASessionWhileTheAPIIsOpen(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: CookieName, Value: id})
 	assert.Equal(t, Session, a.Check(r))
 	assert.Equal(t, Token, a.Check(httptest.NewRequest("GET", "/api/v1/titles", nil)), "without a login the open API still answers")
+}
+
+func TestSecureMarksTheCookieOnlyOverHttps(t *testing.T) {
+	plain := httptest.NewRequest("GET", "http://x/", nil)
+	assert.False(t, Secure(&http.Cookie{Name: "a"}, plain).Secure, "plain http: the browser would not send a secure cookie back")
+	tls := httptest.NewRequest("GET", "https://x/", nil)
+	tls.TLS = &cryptotls.ConnectionState{}
+	assert.True(t, Secure(&http.Cookie{Name: "a"}, tls).Secure)
 }

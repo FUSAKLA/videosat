@@ -5,9 +5,10 @@ import (
 	"errors"
 	"strings"
 
-	"katalog/internal/importer/titles"
-	"katalog/internal/importer/tmdb"
-	"katalog/internal/model"
+	"videosat/internal/importer/firecrawl"
+	"videosat/internal/importer/titles"
+	"videosat/internal/importer/tmdb"
+	"videosat/internal/model"
 )
 
 // lookupDirector adds the director (and the year, when the title has none) to a title that is about to be imported. Only a
@@ -101,6 +102,16 @@ func originalNameIfDifferent(name, original string) string {
 // CanLookupDirectors tells whether a TMDB key is set.
 func (s *Service) CanLookupDirectors() bool { return s.p.tmdb.Load() != nil }
 
+// SetFirecrawlKey replaces the Firecrawl key while the importer runs; an empty key switches the web search off.
+func (s *Service) SetFirecrawlKey(key string) {
+	if key == "" {
+		s.p.fc.Store(nil)
+		return
+	}
+	s.p.fc.Store(firecrawl.New(key))
+	s.p.fcPaused.Store(0) // a new key may have credits
+}
+
 // SetTMDBKey replaces the TMDB key while the importer runs; an empty key switches the lookups off.
 func (s *Service) SetTMDBKey(key string) {
 	if key == "" {
@@ -147,8 +158,9 @@ func (s *Service) lookUpTitles(ctx context.Context, all []model.Title) {
 		if t.Type != model.TypeFilm && t.Type != model.TypeSeries {
 			continue
 		}
-		linked := t.TmdbID != nil || t.CsfdURL != nil && csfdLink(*t.CsfdURL) // ČSFD is the first source, TMDB only the backup
-		if hasText(t.Director) && hasText(t.Description) && t.Year != nil && linked && (hasText(t.OriginalName) || t.TmdbID == nil) {
+		hasCSFD := t.CsfdURL != nil && csfdLink(*t.CsfdURL)
+		linked := t.TmdbID != nil || hasCSFD // ČSFD is the first source, TMDB only the backup
+		if hasText(t.Director) && hasText(t.Description) && hasText(t.Country) && t.Year != nil && linked && (hasText(t.OriginalName) || t.TmdbID == nil) {
 			continue
 		}
 		year := 0
@@ -166,13 +178,21 @@ func (s *Service) lookUpTitles(ctx context.Context, all []model.Title) {
 		switch {
 		case errors.Is(err, tmdb.ErrAmbiguous):
 			unsure++
+			if hasCSFD {
+				s.log.Infof("director of %q: more than one match on TMDB, the link to ČSFD is enough", t.Name)
+				continue
+			}
 			s.log.Warnf("director of %q: more than one match on TMDB, set it by hand", t.Name)
-			noteReview(ctx, "more than one match on TMDB, set the data by hand")
+			noteReview(ctx, "na TMDB je víc shod, nastav údaje ručně")
 			continue
 		case errors.Is(err, tmdb.ErrNoMatch):
 			none++
+			if hasCSFD { // one source is enough: a title with a page on ČSFD is not a problem for TMDB not knowing it
+				s.log.Infof("director of %q: not found on TMDB, the link to ČSFD is enough", t.Name)
+				continue
+			}
 			s.log.Warnf("director of %q: not found on TMDB", t.Name)
-			noteReview(ctx, "not found on TMDB")
+			noteReview(ctx, "na TMDB nenalezeno")
 			continue
 		case err != nil:
 			failed++
@@ -186,6 +206,11 @@ func (s *Service) lookUpTitles(ctx context.Context, all []model.Title) {
 		found := titles.Title{Director: strings.Join(res.Directors, ", "), Description: res.Overview, OriginalName: originalNameIfDifferent(t.Name, res.OriginalName)}
 		if res.Year != 0 {
 			found.Year = &res.Year
+		}
+		if !hasText(t.Country) { // the countries of origin are on the page of the title on TMDB, not in the search result
+			if d, derr := client.Details(ctx, res.ID, t.Type == model.TypeSeries); derr == nil {
+				found.Country = tmdb.CountryNames(d.Countries)
+			}
 		}
 		if _, err := s.p.sink.Fill(ctx, t, found, NewImages(ctx, s.p.uploader(), "")); err != nil {
 			failed++

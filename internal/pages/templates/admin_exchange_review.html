@@ -1,0 +1,38 @@
+{{define "scripts"}}<script src="/js/exchange.js"></script>{{end}}
+{{define "changes"}}<table class="importer"><thead><tr><th>Pole</th><th>V katalogu</th><th>V souboru</th></tr></thead><tbody>
+{{range .}}<tr{{if .Conflict}} class="conflict"{{end}}><td>{{if .Where}}{{.Where}}: {{end}}{{.Field}}</td><td>{{if .Conflict}}{{.Old}}{{else}}<span class="dim">prázdné</span>{{end}}</td><td>{{.New}}</td></tr>
+{{end}}</tbody></table>{{end}}
+{{define "choice"}}<span class="choices"><label class="check"><input type="radio" class="choice" name="choice-{{.Index}}" value="mine" data-choice="mine" checked> {{.Mine}}</label> <label class="check"><input type="radio" class="choice" name="choice-{{.Index}}" value="theirs" data-choice="theirs"> {{.Theirs}}</label></span>{{end}}
+{{define "content"}}<h1>Import katalogu</h1>
+<p class="hint">Soubor <b>{{.FileName}}</b>: {{.Total}} titulů. Nic se zatím nezapsalo.</p>
+{{if .Invalid}}<div class="notice bad"><b>Nejde importovat ({{len .Invalid}}):</b><ul>{{range .Invalid}}<li>{{.Name}}: {{.Problem}}</li>{{end}}</ul></div>{{end}}
+{{if .Nothing}}<p>V souboru není nic nového: {{.Same}} titulů už v katalogu je beze změny.</p><div class="actions"><a class="btn" href="/admin/data">Zpět</a></div>
+{{else}}
+<form method="post" action="/admin/data/import/{{.Token}}">{{template "csrf" .CSRF}}
+<ul class="summary">
+<li><b>{{len .News}}</b> nových titulů{{if .NewEpisodes}} (a doplněných dílů celkem {{.NewEpisodes}}){{end}}</li>
+<li><b>{{len .Fills}}</b> titulů, kterým se doplní chybějící údaje</li>
+<li><b>{{len .Conflicts}}</b> titulů, které se liší od tvých{{if .Conflicts}} (rozhodni níže){{end}}</li>
+{{if .Locked}}<li><b>{{len .Locked}}</b> zamčených titulů, které se změní jen když to výslovně zvolíš</li>{{end}}
+<li><b>{{.Same}}</b> beze změny</li></ul>
+
+{{if .Conflicts}}<h2>Rozdíly: co použít?</h2>
+<div class="actions"><button class="btn small" type="button" data-all="mine">Všude ponechat moje</button><button class="btn small" type="button" data-all="theirs">Všude vzít ze souboru</button></div>
+<p class="hint">„Ponechat moje“ nechá hodnoty z katalogu. Co v katalogu chybí, se doplní tak jako tak. Štítky a kolekce se jen přidávají.</p>
+{{range .Conflicts}}<section class="exchange-item"><h3>{{.Name}} <span class="dim">{{.Type}}</span> {{template "choice" (dict "Index" .Index "Mine" "Ponechat moje" "Theirs" "Vzít ze souboru")}}</h3>
+{{template "changes" .Changes}}</section>{{end}}{{end}}
+
+{{if .Locked}}<h2>Zamčené tituly</h2>
+<p class="hint">Zámek chrání titul před importem. Ve výchozím stavu se přeskočí.</p>
+{{range .Locked}}<section class="exchange-item"><h3>{{.Name}} <span class="dim">{{.Type}}</span> {{template "choice" (dict "Index" .Index "Mine" "Přeskočit" "Theirs" "Změnit ze souboru")}}</h3>
+{{template "changes" .Changes}}</section>{{end}}{{end}}
+
+{{if .Fills}}<details><summary>Doplní se chybějící údaje ({{len .Fills}})</summary>
+{{range .Fills}}<section class="exchange-item"><h3>{{.Name}} <span class="dim">{{.Type}}</span></h3>{{template "changes" .Changes}}</section>{{end}}</details>{{end}}
+
+{{if .News}}<details><summary>Nové tituly ({{len .News}})</summary><ul>{{range .News}}<li>{{.Name}} <span class="dim">{{.Type}}{{if .Added}}, dílů: {{.Added}}{{end}}</span></li>{{end}}</ul></details>{{end}}
+
+{{if .CanRefresh}}<label class="check"><input type="checkbox" name="refresh" value="1" checked> Po importu spustit Aktualizovat u přidaných a změněných titulů (doplní obrázky a chybějící údaje z TMDB a ČSFD)</label>{{end}}
+<div class="actions"><button class="btn primary" type="submit">Importovat</button><a class="btn" href="/admin/data">Zrušit</a></div>
+<p class="hint">Import je jedna transakce: když něco selže, nezmění se vůbec nic.</p>
+</form>{{end}}{{end}}

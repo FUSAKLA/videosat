@@ -56,10 +56,22 @@ func TestVideoDownloadLifecycleAndServing(t *testing.T) {
 	assert.Equal(t, 206, rec.Code)
 	assert.Equal(t, "234", rec.Body.String())
 
+	// the snapshots of the video for the preview of the seek bar
+	require.NoError(t, os.MkdirAll(filepath.Join(fv.dir, "thumbs", name), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(fv.dir, "thumbs", name, "1.jpg"), []byte("JPEG"), 0o644))
+	th := e.doAs("", "GET", "/video-thumbs/"+name+"/1.jpg", nil)
+	assert.Equal(t, 200, th.Code)
+	assert.Equal(t, "JPEG", th.Body.String())
+	assert.Equal(t, "image/jpeg", th.Header().Get("Content-Type"))
+	assert.Equal(t, 404, e.doAs("", "GET", "/video-thumbs/"+name+"/2.jpg", nil).Code, "a snapshot that was not made")
+	assert.Equal(t, 404, e.doAs("", "GET", "/video-thumbs/"+name+"/..%2F..%2F"+name, nil).Code, "not a snapshot name")
+	assert.Equal(t, 404, e.doAs("", "GET", "/video-thumbs/fedcba9876543210.mp4/1.jpg", nil).Code, "a video the catalog does not serve")
+
 	assert.Equal(t, 404, e.doAs("", "GET", "/video/fedcba9876543210.mp4", nil).Code, "unknown file")
 	assert.Equal(t, 404, e.doAs("", "GET", "/video/..%2Fx.mp4", nil).Code, "invalid name")
 
 	require.Equal(t, 204, e.do("DELETE", "/api/v1/titles/"+itoa(id)+"/download", nil).Code)
 	assert.Equal(t, []string{name}, fv.removed)
 	assert.Equal(t, 404, e.doAs("", "GET", "/video/"+name, nil).Code, "no longer served")
+	assert.Equal(t, 404, e.doAs("", "GET", "/video-thumbs/"+name+"/1.jpg", nil).Code, "nor its snapshots")
 }

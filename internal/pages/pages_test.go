@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,16 +25,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"katalog/internal/api"
-	"katalog/internal/auth"
-	"katalog/internal/catalog"
-	"katalog/internal/config"
-	"katalog/internal/db"
-	"katalog/internal/importer"
-	"katalog/internal/media"
-	"katalog/internal/model"
-	"katalog/internal/pages"
-	"katalog/internal/settings"
+	"videosat/internal/api"
+	"videosat/internal/auth"
+	"videosat/internal/catalog"
+	"videosat/internal/config"
+	"videosat/internal/db"
+	"videosat/internal/importer"
+	"videosat/internal/media"
+	"videosat/internal/model"
+	"videosat/internal/pages"
+	"videosat/internal/settings"
 )
 
 const pin = "1234"
@@ -59,7 +60,7 @@ func newEnvWith(t *testing.T, videos pages.Videos, streamer pages.Streamer) *env
 func newEnvFull(t *testing.T, videos pages.Videos, streamer pages.Streamer, adminPIN, apiToken string) *env {
 	t.Helper()
 	restarts.Store(0)
-	cfg := &config.Config{DataDir: t.TempDir(), VideoDir: t.TempDir(), AdminPIN: adminPIN, APIToken: apiToken,
+	cfg := &config.Config{DataDir: t.TempDir(), VideoDir: t.TempDir(), AdminPIN: adminPIN, APIToken: apiToken, ImportEnabled: true,
 		MaxPosterBytes: 1 << 20, MaxPosterPx: 1200, MaxPreviewBytes: 1 << 20, MaxPreviewPx: 480, MaxBackgroundBytes: 2 << 20, MaxBackgroundPx: 1920, MaxBackgroundUploadBytes: 20 << 20}
 	require.NoError(t, cfg.EnsureDirs())
 	st, err := db.Open(context.Background(), ":memory:")
@@ -72,7 +73,7 @@ func newEnvFull(t *testing.T, videos pages.Videos, streamer pages.Streamer, admi
 	imp, err := importer.New(importer.Options{Dir: t.TempDir(), Wanted: st, Logger: log,
 		Sink: &importer.StoreSink{Store: st, Media: mm, Reload: srv.Reload}})
 	require.NoError(t, err)
-	sm := settings.New(st, *cfg, *cfg, func(*config.Config) {}, func() { restarts.Add(1) })
+	sm := settings.New(st, *cfg, *cfg, func(c *config.Config) { imp.SetEnabled(c.ImportEnabled) }, func() { restarts.Add(1) })
 	srv.SetSettings(sm)
 	srv.SetPages(pages.New(pages.Deps{Catalog: srv.Catalog(), Store: st, Media: mm, Auth: az, Cfg: cfg, Reload: srv.Reload, Version: "test", Log: log, Importer: imp, Videos: videos, Streamer: streamer, Settings: sm}))
 	require.NoError(t, srv.Reload(context.Background()))
@@ -152,7 +153,7 @@ func TestCatalogFiltersViaURL(t *testing.T) {
 
 func TestCatalogPaginatesByGridSize(t *testing.T) {
 	e := newEnv(t)
-	per := pages.GridCols * pages.GridRows
+	per := db.DefaultTileCols * pages.GridRows
 	var all []model.TitleInput
 	for i := 0; i < per+3; i++ {
 		name := fmt.Sprintf("Film %02d", i)
@@ -196,7 +197,7 @@ func TestCatalogListViewAndToggle(t *testing.T) {
 	list := e.get("/?view=list").Body.String()
 	assert.Contains(t, list, `<main class="list clist rows-`)
 	assert.Contains(t, list, "li-name")
-	assert.Contains(t, list, `href="/?dur=short&amp;view=list"`, "filters keep the view")
+	assert.Contains(t, list, `href="/?type=series&amp;view=list"`, "filters keep the view")
 	assert.Contains(t, list, "view%3Dlist", "the detail link carries the view in from")
 }
 
@@ -205,7 +206,7 @@ func TestPickerTogglesTagsInURL(t *testing.T) {
 	e.seed(film("A", "https://example.org/a", 10, "pohádky", "zvířátka"))
 	from := url.QueryEscape("tag=pohádky")
 	body := e.get("/pick.html?kind=tag&from=" + from).Body.String()
-	assert.Regexp(t, `chip is-on"><span class="chip-label">pohádky`, body, "the selected tag has a ✓ and a filled background")
+	assert.Regexp(t, `chip is-on"><span class="chip-label">pohádky`, body, "the selected tag has a filled background")
 	assert.Contains(t, body, "zvířátka")
 	// Done goes back to the catalog with everything selected and page 1
 	assert.Contains(t, body, `href="/?tag=poh%C3%A1dky"`)
@@ -247,7 +248,7 @@ func TestSeriesDetailSeasonsEpisodesAndDurationFilter(t *testing.T) {
 	assert.Contains(t, body, "Díl 3", "an episode without a name gets the default")
 	assert.Contains(t, body, "Všechny řady", "all seasons are the default")
 	assert.Contains(t, body, `<h2 class="shead">2. řada`, "the seasons are one under another, each with its own heading")
-	assert.Contains(t, body, "1. díl · 11 min", "the caption of an episode is its number and length")
+	assert.Contains(t, body, ">1. díl<", "the caption of an episode is its number (the length is not in the tile)")
 	assert.Contains(t, body, "Přehrát · Díl 1", "nothing was played: the head offers the first episode")
 
 	short := e.get("/title.html?id=" + id + "&dur=short").Body.String()
@@ -262,7 +263,7 @@ func TestSeriesDetailSeasonsEpisodesAndDurationFilter(t *testing.T) {
 
 func TestSeriesEpisodesPaginateByTileGrid(t *testing.T) {
 	e := newEnv(t)
-	per := pages.EpisodeCols * pages.EpisodeRows
+	per := (db.DefaultTileCols - pages.EpisodeColsLess) * pages.EpisodeRows
 	var eps []model.EpisodeInput
 	for i := 0; i < per+2; i++ {
 		eps = append(eps, model.EpisodeInput{URL: fmt.Sprintf("https://example.org/p%02d", i), RuntimeMin: ptr(10)})
@@ -277,8 +278,8 @@ func TestSeriesEpisodesPaginateByTileGrid(t *testing.T) {
 	// all seasons of a series with more of them: one under another, the first episodes and a link to the whole season
 	all := e.get("/title.html?id=" + id).Body.String()
 	assert.Contains(t, all, `<h2 class="shead">1. řada`)
-	assert.Contains(t, all, "Zobrazit všech 16 epizod", "a long season shows only the first episodes")
-	assert.Contains(t, all, `href="/title.html?id=`+id+`&amp;season=1"`, "and the link to the whole season")
+	assert.NotContains(t, all, "Zobrazit všech", "every season shows all its episodes, there is nothing to expand")
+	assert.Contains(t, all, fmt.Sprintf(`/play?e=%d"`, per+2), "also the last episode of a long season is in the list")
 	assert.NotContains(t, all, "Strana 1 / ", "no pager in this view")
 }
 
@@ -639,7 +640,7 @@ func TestCatalogShowsCountAndTagChips(t *testing.T) {
 	assert.Contains(t, filtered, `href="/"`, "an active tag can be turned off")
 }
 
-func TestManyTagsOfferPickerForTheRest(t *testing.T) {
+func TestManyTagsAreAllInThePageAndOneButtonListsThem(t *testing.T) {
 	e := newEnv(t)
 	var tags []string
 	for i := 0; i < 40; i++ {
@@ -649,20 +650,24 @@ func TestManyTagsOfferPickerForTheRest(t *testing.T) {
 		e.seed(film(fmt.Sprintf("F%d", i), fmt.Sprintf("https://example.org/f%d", i), 10, tags[i:i+10]...))
 	}
 	body := e.get("/").Body.String()
-	assert.Contains(t, body, "Další ▸")
-	assert.NotContains(t, body, ">štítek39<", "tags over the chip limit appear only in the picker")
+	assert.Contains(t, body, `tags-toggle" href="/pick.html`, "the one button Všechny štítky is a link to the picker for browsers without scripts")
+	assert.NotContains(t, body, "Další ▸", "there is no second button")
+	assert.Contains(t, body, ">štítek39<", "every tag is in the page, so tags-all.js can list and filter them")
+	assert.Contains(t, body, "/js/tags-all.js")
 }
 
-func TestSearchBarOnTitlePages(t *testing.T) {
+func TestTitlePagesHaveNoSearch(t *testing.T) {
 	e := newEnv(t)
 	e.seed(film("A", "https://example.org/a", 10))
-	body := e.get("/title.html?id=1").Body.String()
-	assert.Contains(t, body, `<form class="search" method="get" action="/"`)
+	e.seed(series("B", model.EpisodeInput{URL: "https://example.org/e1"}))
+	assert.NotContains(t, e.get("/title.html?id=1").Body.String(), `class="search"`, "the detail of a film has no search: it is for one title")
+	assert.NotContains(t, e.get("/title.html?id=2").Body.String(), `class="search"`)
+	assert.Contains(t, e.get("/").Body.String(), `<form class="search" method="get" action="/"`, "the catalog has it")
 }
 
 func TestScrollModeShowsEverythingWithoutPager(t *testing.T) {
 	e := newEnv(t)
-	per := pages.GridCols * pages.GridRows
+	per := db.DefaultTileCols * pages.GridRows
 	var all []model.TitleInput
 	for i := 0; i < per+4; i++ {
 		all = append(all, film(fmt.Sprintf("Film %02d", i), fmt.Sprintf("https://example.org/f%d", i), 80))
@@ -695,9 +700,10 @@ func TestFilmDetailHasBackButton(t *testing.T) {
 func TestResetFiltersIsIconButton(t *testing.T) {
 	e := newEnv(t)
 	e.seed(film("A", "https://example.org/a", 10, "x"))
-	body := e.get("/?dur=short").Body.String()
-	assert.Contains(t, body, `class="btn icon btn-reset" href="/" title="Zrušit filtry" aria-label="Zrušit filtry">✕</a>`)
-	assert.NotContains(t, e.get("/").Body.String(), `href="/" title="Zrušit filtry"`, "without filters there is only an invisible placeholder")
+	body := e.get("/?q=a").Body.String()
+	assert.Contains(t, body, `class="btn icon btn-reset" href="/" title="Zrušit filtry" aria-label="Zrušit filtry"></a>`, "the cross, also for a search")
+	assert.Contains(t, e.get("/?type=film&tag=x").Body.String(), `data-active="2"`, "the count of the filters that are on is for the panel of tags")
+	assert.NotContains(t, e.get("/").Body.String(), `href="/" title="Zrušit filtry"`, "without filters there is only an inert placeholder")
 }
 
 func TestEpisodesOnlyInSearchAndAfterTitles(t *testing.T) {
@@ -754,7 +760,7 @@ func TestSourceIsOnlyInTheDetail(t *testing.T) {
 
 func TestSearchHistoryRecordsOnlySuccessfulFirstPageSearches(t *testing.T) {
 	e := newEnv(t)
-	per := pages.GridCols * pages.GridRows
+	per := db.DefaultTileCols * pages.GridRows
 	var all []model.TitleInput
 	for i := 0; i < per+2; i++ {
 		all = append(all, film(fmt.Sprintf("Pavouk %02d", i), fmt.Sprintf("https://example.org/p%d", i), 80))
@@ -778,7 +784,7 @@ func TestResetFilterButtonIsLeftOfFilters(t *testing.T) {
 	e := newEnv(t)
 	e.seed(film("A", "https://example.org/a", 10, "x"))
 	body := e.get("/?dur=short").Body.String()
-	iReset, iFirst := strings.Index(body, "btn-reset"), strings.Index(body, ">do 30 min<")
+	iReset, iFirst := strings.Index(body, "btn-reset"), strings.Index(body, ">seriály<")
 	require.True(t, iReset > 0 && iFirst > 0)
 	assert.Less(t, iReset, iFirst, "the ✕ is on the left before the filters")
 }
@@ -812,8 +818,8 @@ func TestTagChipsAreStableWhenFiltersChange(t *testing.T) {
 func TestResetFilterIsAlwaysVisibleButInertWithoutFilters(t *testing.T) {
 	e := newEnv(t)
 	e.seed(film("A", "https://example.org/a", 10, "x"))
-	assert.Contains(t, e.get("/").Body.String(), `<span class="btn is-disabled icon btn-reset" aria-disabled="true">✕</span>`, "greyed out and not clickable without a filter")
-	assert.Contains(t, e.get("/?dur=short").Body.String(), `class="btn icon btn-reset" href="/" title="Zrušit filtry" aria-label="Zrušit filtry">✕</a>`)
+	assert.Contains(t, e.get("/").Body.String(), `<span class="btn is-disabled icon btn-reset" aria-disabled="true"></span>`, "greyed out and not clickable without a filter")
+	assert.Contains(t, e.get("/?dur=short").Body.String(), `class="btn icon btn-reset" href="/" title="Zrušit filtry" aria-label="Zrušit filtry"></a>`)
 }
 
 func TestAdminImporterPageSavesEditsAndRemovesWantedTitles(t *testing.T) {
@@ -1008,14 +1014,14 @@ func TestAdminTitleOffersTheImagesOfTheTitleFirst(t *testing.T) {
 
 func TestAdminRescanButtonsStartTheCheck(t *testing.T) {
 	a := newEnv(t).login()
-	assert.Contains(t, a.getPage("/admin/titles").Body.String(), "Zkontrolovat odkazy")
+	assert.Contains(t, a.getPage("/admin/titles").Body.String(), `name="do" value="all"`, "one Aktualizovat does everything")
 	w := a.post("/admin/importer/rescan", url.Values{"do": {"images"}})
 	require.Equal(t, 303, w.Code)
 	assert.Contains(t, w.Header().Get("Location"), "ok=")
 	e := newEnv(t)
 	e.seed(film("Film", "https://example.org/f", 80))
 	b := e.login()
-	assert.Contains(t, b.getPage("/admin/titles/1").Body.String(), "Zkontrolovat odkazy")
+	assert.Contains(t, b.getPage("/admin/titles/1").Body.String(), `name="do" value="all"`)
 	w = b.post("/admin/importer/rescan", url.Values{"title": {"1"}})
 	require.Equal(t, 303, w.Code)
 	assert.Equal(t, "/admin/titles/1", strings.SplitN(w.Header().Get("Location"), "?", 2)[0], "back to the title")
@@ -1041,7 +1047,7 @@ func TestPlayRemembersEpisodeAndRedirects(t *testing.T) {
 
 func TestSeriesOpensOnPageWithLastPlayedEpisode(t *testing.T) {
 	e := newEnv(t)
-	per := pages.EpisodeCols * pages.EpisodeRows
+	per := (db.DefaultTileCols - pages.EpisodeColsLess) * pages.EpisodeRows
 	var eps []model.EpisodeInput
 	for i := 0; i < per+2; i++ {
 		eps = append(eps, model.EpisodeInput{URL: fmt.Sprintf("https://example.org/p%02d", i), RuntimeMin: ptr(10)})
@@ -1227,4 +1233,713 @@ func TestAdminTitlesListShowsWhatIsMissing(t *testing.T) {
 	body := a.getPage("/admin/titles").Body.String()
 	assert.Contains(t, body, "chybí: plakát, preview")
 	assert.NotContains(t, body, "chybí: plakát, preview, délka", "the runtime is set")
+}
+
+func TestAdminTitlesMarkTheIncompleteOnesAndFilterThem(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("Bez plakátu", "https://example.org/a", 80)) // no poster, no preview
+	a := e.login()
+
+	all := a.getPage("/admin/titles").Body.String()
+	assert.Contains(t, all, `class="warn-ico"`, "an incomplete title has the exclamation mark")
+	assert.Contains(t, all, ">S chybou (1)<")
+
+	bad := a.getPage("/admin/titles?state=problem").Body.String()
+	assert.Contains(t, bad, ">Bez plakátu<")
+
+	e2 := newEnv(t)
+	assert.NotContains(t, e2.login().getPage("/admin/titles?state=problem").Body.String(), "warn-ico")
+}
+
+func TestAdminTitleSavesTheTMDBLink(t *testing.T) {
+	e := newEnv(t)
+	e.seed(series("Doraemon", model.EpisodeInput{URL: "https://example.org/e1"}))
+	a := e.login()
+	form := func(link string) url.Values {
+		return url.Values{"type": {"series"}, "name": {"Doraemon"}, "tmdb_url": {link}}
+	}
+
+	w := a.post("/admin/titles/1", form("https://www.themoviedb.org/movie/603-the-matrix"))
+	assert.Contains(t, w.Body.String(), "titul je seriál", "a film page does not fit a series")
+
+	w = a.post("/admin/titles/1", form("nesmysl"))
+	assert.Contains(t, w.Body.String(), "themoviedb.org")
+
+	w = a.post("/admin/titles/1", form("https://www.themoviedb.org/tv/57911-doraemon"))
+	require.Equal(t, 303, w.Code)
+	assert.Contains(t, a.getPage("/admin/titles/1").Body.String(), `value="https://www.themoviedb.org/tv/57911"`)
+
+	w = a.post("/admin/titles/1", form(""))
+	require.Equal(t, 303, w.Code)
+	assert.NotContains(t, a.getPage("/admin/titles/1").Body.String(), `value="https://www.themoviedb.org/tv/57911"`)
+}
+
+func TestTypeChipsReplaceTheDurationOnes(t *testing.T) {
+	e := newEnv(t)
+	f := film("Totoro", "https://example.org/a", 80)
+	f.Collections = []string{"Hajao Mijazaki"}
+	e.seed(f)
+	e.seed(film("Jiný film", "https://example.org/b", 90))
+	e.seed(series("Seriál", model.EpisodeInput{URL: "https://example.org/e1"}))
+
+	body := e.get("/").Body.String()
+	for _, label := range []string{">seriály<", ">filmy<", ">kolekce<"} {
+		assert.Contains(t, body, label)
+	}
+	assert.NotContains(t, body, ">do 30 min<")
+
+	coll := e.get("/?type=collection").Body.String()
+	assert.Contains(t, coll, ">Hajao Mijazaki<", "only the collections")
+	assert.NotContains(t, coll, ">Jiný film<")
+	assert.NotContains(t, coll, ">Seriál<")
+
+	films := e.get("/?type=film").Body.String()
+	assert.Contains(t, films, ">Jiný film<")
+	assert.NotContains(t, films, ">Seriál<")
+}
+
+func TestTitleRowsHaveQuickActions(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("Film", "https://example.org/f", 80))
+	a := e.login()
+	body := a.getPage("/admin/titles").Body.String()
+	assert.Contains(t, body, `href="/admin/titles/1/delete"`, "delete")
+	assert.Contains(t, body, `formaction="/admin/importer/rescan?do=all"`, "refresh")
+	assert.Contains(t, body, `id="row-rescan"`)
+	assert.Contains(t, body, `name="do" value="reimport"`, "the reimport is an action of its own, apart from the refresh")
+	assert.Contains(t, body, `data-ask="Reimport`, "and it asks first")
+
+	w := a.post("/admin/importer/rescan?do=all", url.Values{"title": {"1"}})
+	require.Equal(t, 303, w.Code)
+	loc, err := url.Parse(w.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Contains(t, loc.Query().Get("ok"), "Zařazeno úloh: 2", "the update and the check of the links; nothing is replaced by the refresh")
+}
+
+func TestTileColumnsAreASetting(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("Film", "https://example.org/f", 80))
+	a := e.login()
+	assert.Contains(t, a.get("/").Body.String(), `cols-7 rows-`, "the default")
+
+	w := a.post("/admin/settings", url.Values{"theme": {"dark"}, "tile_cols": {"5"}})
+	require.Equal(t, 303, w.Code)
+	assert.Contains(t, a.get("/").Body.String(), `cols-5 rows-`)
+	assert.Contains(t, a.getPage("/admin/settings/vzhled").Body.String(), `name="tile_cols" value="5" checked`)
+
+	w = a.post("/admin/settings", url.Values{"theme": {"dark"}, "tile_cols": {"2"}})
+	assert.Contains(t, w.Header().Get("Location"), "err=", "out of the range is refused")
+}
+
+func TestAdminMessageIsAToast(t *testing.T) {
+	a := newEnv(t).login()
+	body := a.getPage("/admin/titles?ok=Ulo%C5%BEeno&err=Nepovedlo+se").Body.String()
+	assert.Contains(t, body, `<div class="toast" role="status">Uloženo</div>`)
+	assert.Contains(t, body, `<div class="toast bad" role="alert">Nepovedlo se</div>`)
+	assert.NotContains(t, body, `class="flash`, "the message does not push the page content down")
+	assert.Contains(t, body, `/js/toast.js`)
+}
+
+func TestTitlesOfACollectionCanBeListedApart(t *testing.T) {
+	e := newEnv(t)
+	f := film("Totoro", "https://example.org/a", 80)
+	f.Collections = []string{"Hajao Mijazaki"}
+	e.seed(f)
+	e.seed(film("Jiný film", "https://example.org/b", 90))
+	a := e.login()
+
+	grouped := a.get("/").Body.String()
+	assert.Contains(t, grouped, ">Hajao Mijazaki<")
+	assert.NotContains(t, grouped, ">Totoro<", "by default the titles of a collection are only in its tile")
+
+	w := a.post("/admin/settings", url.Values{"theme": {"dark"}, "coll_titles": {"apart"}})
+	require.Equal(t, 303, w.Code)
+	apart := a.get("/").Body.String()
+	assert.Contains(t, apart, ">Hajao Mijazaki<", "the collection keeps its tile")
+	assert.Contains(t, apart, ">Totoro<", "and its title is listed on its own as well")
+	assert.Contains(t, apart, ">Jiný film<")
+	assert.NotContains(t, a.get("/?type=collection").Body.String(), ">Totoro<", "the filter of collections shows only collections")
+	films := a.get("/?type=film").Body.String()
+	assert.Contains(t, films, ">Totoro<")
+	assert.NotContains(t, films, ">Hajao Mijazaki<", "the filter of films lists the films, not the collection")
+}
+
+func TestOpeningACollectionFromTheCollectionFilterListsItsTitles(t *testing.T) {
+	e := newEnv(t)
+	f := film("Totoro", "https://example.org/a", 80)
+	f.Collections = []string{"Hajao Mijazaki"}
+	e.seed(f)
+	list := e.get("/?type=collection").Body.String()
+	assert.Contains(t, list, `href="/?collection=Hajao&#43;Mijazaki"`, "the filter is dropped inside the collection")
+	inside := e.get("/?collection=Hajao+Mijazaki&type=collection").Body.String()
+	assert.Contains(t, inside, ">Totoro<", "the titles, not the collection tile again")
+}
+
+func TestTitleRowsLinkToCsfdAndTmdb(t *testing.T) {
+	e := newEnv(t)
+	f := film("S odkazy", "https://example.org/a", 80)
+	f.CsfdURL = ptr("https://www.csfd.cz/film/1-x/")
+	e.seed(f)
+	e.seed(film("Bez odkazů", "https://example.org/b", 80))
+	body := e.login().getPage("/admin/titles").Body.String()
+	assert.Equal(t, 1, strings.Count(body, `href="https://www.csfd.cz/film/1-x/"`), "only the title that has the link")
+	assert.Contains(t, body, `rel="noopener noreferrer"`)
+}
+
+func TestCatalogHasPanelOfAllTags(t *testing.T) {
+	e := newEnv(t)
+	a := e.login()
+	require.Equal(t, 303, a.post("/admin/titles", url.Values{"type": {"film"}, "name": {"Film"}, "url": {"https://example.org/f"}, "runtime_min": {"80"}, "tags": {"zvířata"}, "audio_lang": {"cs"}}).Code)
+	body := e.get("/").Body.String()
+	assert.Contains(t, body, `/js/tags-all.js`, "the script that lists all tags and filters them")
+	assert.Contains(t, body, `class="tag-chips"`)
+	assert.Contains(t, body, ">Všechny štítky<")
+	assert.NotContains(t, body, "Další ▸")
+}
+
+func TestSelectedTagMovesToTheFrontOfTheRow(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 40; i++ {
+		e.seed(film(fmt.Sprintf("F%d", i), fmt.Sprintf("https://example.org/f%d", i), 10, fmt.Sprintf("štítek%02d", i)))
+	}
+	body := e.get("/?tag=" + url.QueryEscape("štítek39")).Body.String()
+	row := body[strings.Index(body, `class="tag-chips"`):]
+	first := row[:strings.Index(row, "</a>")]
+	assert.Contains(t, first, "štítek39", "the selected tag is the first chip of the visible row")
+	assert.Contains(t, first, "is-on")
+}
+
+func TestSeveralTypesCanBeOnAtOnce(t *testing.T) {
+	e := newEnv(t)
+	f := film("Totoro", "https://example.org/a", 80)
+	f.Collections = []string{"Hajao Mijazaki"}
+	e.seed(f)
+	e.seed(film("Jiný film", "https://example.org/b", 90))
+	e.seed(series("Seriál", model.EpisodeInput{URL: "https://example.org/e1"}))
+
+	both := e.get("/?type=film&type=series").Body.String()
+	assert.Contains(t, both, ">Jiný film<")
+	assert.Contains(t, both, ">Seriál<")
+
+	// the chips toggle one by one and keep the others
+	assert.Contains(t, both, `href="/?type=series"`, "turning films off keeps the series")
+	assert.Contains(t, both, `href="/?type=film"`, "turning series off keeps the films")
+	assert.Contains(t, e.get("/?type=film").Body.String(), `href="/?type=film&amp;type=series"`, "turning series on adds it")
+
+	// films and collections: the collection tile and the films
+	fc := e.get("/?type=film&type=collection").Body.String()
+	assert.Contains(t, fc, ">Hajao Mijazaki<")
+	assert.Contains(t, fc, ">Jiný film<")
+	assert.NotContains(t, fc, ">Seriál<")
+}
+
+func TestFirecrawlKeyIsSavedAndNeverShownWhole(t *testing.T) {
+	e := newEnv(t)
+	a := e.login()
+	if e.srv == nil || !strings.Contains(a.getPage("/admin/settings/tmdb").Body.String(), "Firecrawl") {
+		t.Skip("the importer is off in this setup")
+	}
+	w := a.post("/admin/settings/firecrawl", url.Values{"firecrawl_key": {"fc-abcdef0123456789"}})
+	require.Equal(t, 303, w.Code)
+	body := a.getPage("/admin/settings/tmdb").Body.String()
+	assert.NotContains(t, body, "fc-abcdef0123456789", "the whole key is never shown")
+	assert.Contains(t, body, "nastaveno")
+}
+
+func TestUIScaleIsASettingForTheSizeOfTheText(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("Film", "https://example.org/f", 80))
+	a := e.login()
+	assert.NotContains(t, a.get("/").Body.String(), "data-scale=", "the normal size has no mark")
+	w := a.post("/admin/settings", url.Values{"theme": {"dark"}, "ui_scale": {"80"}})
+	require.Equal(t, 303, w.Code)
+	assert.Contains(t, a.get("/").Body.String(), `data-scale="80"`)
+	assert.Contains(t, a.getPage("/admin/settings/vzhled").Body.String(), `name="ui_scale" value="80" checked`)
+	w = a.post("/admin/settings", url.Values{"theme": {"dark"}, "ui_scale": {"55"}})
+	assert.Contains(t, w.Header().Get("Location"), "err=", "a size that is not offered is refused")
+}
+
+func TestCatalogOrderIsPinnedThenPartlyWatchedThenPlaysThenAlphabet(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	pinned := film("Zebra připnutá", "https://example.org/z", 80)
+	pinned.Pinned = true
+	e.seed(pinned)                                               // id 1
+	e.seed(film("Beta bez nic", "https://example.org/b", 80))    // id 2
+	e.seed(film("Alfa bez nic", "https://example.org/a", 80))    // id 3
+	e.seed(film("Gama rozkoukaná", "https://example.org/g", 80)) // id 4
+	e.seed(film("Delta pouštěná", "https://example.org/d", 80))  // id 5
+	require.NoError(t, e.store.MarkTitlePlayed(ctx, 5))
+	require.NoError(t, e.store.SavePosition(ctx, 4, 0, 30, 100)) // 30 % watched
+	require.NoError(t, e.srv.Reload(ctx))
+
+	body := e.get("/").Body.String()
+	var at []int
+	for _, name := range []string{"Zebra připnutá", "Gama rozkoukaná", "Delta pouštěná", "Alfa bez nic", "Beta bez nic"} {
+		i := strings.Index(body, ">"+name+"<")
+		require.Positive(t, i, name)
+		at = append(at, i)
+	}
+	assert.IsIncreasing(t, at, "pinned, partly watched, played, then alphabetically")
+}
+
+func TestCountryOfOriginIsSearchedShownAndEdited(t *testing.T) {
+	e := newEnv(t)
+	f := film("Kiki", "https://example.org/k", 80)
+	f.Country = ptr("Japonsko")
+	e.seed(f)
+	e.seed(film("Jiný film", "https://example.org/j", 80))
+
+	found := e.get("/?q=japonsko").Body.String()
+	assert.Contains(t, found, ">Kiki<", "the search finds the title by its country (also without the diacritics and the case)")
+	assert.NotContains(t, found, ">Jiný film<")
+	assert.Contains(t, e.get("/title.html?id=1").Body.String(), "Japonsko", "the country is in the line of the detail")
+
+	a := e.login()
+	assert.Contains(t, a.getPage("/admin/titles/1").Body.String(), `name="country" value="Japonsko"`)
+	w := a.post("/admin/titles/1", url.Values{"type": {"film"}, "name": {"Kiki"}, "url": {"https://example.org/k"}, "country": {"Česko, Slovensko"}})
+	require.Equal(t, 303, w.Code)
+	assert.Contains(t, e.get("/?q=slovensko").Body.String(), ">Kiki<")
+}
+
+func TestTheImporterCanBeSwitchedOffAndOnWhileTheServerRuns(t *testing.T) {
+	e := newEnv(t)
+	a := e.login()
+	if !strings.Contains(a.getPage("/admin/importer").Body.String(), "<h1>Fronta</h1>") {
+		t.Skip("the importer is off in this setup")
+	}
+	a.post("/admin/settings/server", url.Values{"action": {"save"}}) // an unchecked box is not sent: the importer is switched off
+	assert.Contains(t, a.getPage("/admin/importer").Body.String(), "vypnutý", "off at once, without a restart")
+	assert.NotContains(t, a.getPage("/admin/titles").Body.String(), `value="all"`, "the actions of the importer are gone from the list of titles")
+	a.post("/admin/settings/server", url.Values{"action": {"save"}, "import": {"1"}})
+	assert.Contains(t, a.getPage("/admin/importer").Body.String(), "<h1>Fronta</h1>", "and on again")
+}
+
+func TestTheEditPageOfATitleLinksToItInTheCatalog(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("Film", "https://example.org/f", 80))
+	a := e.login()
+	assert.Contains(t, a.getPage("/admin/titles/1").Body.String(), `href="/title.html?id=1"`, "the way to the title in the catalog")
+	assert.NotContains(t, a.getPage("/admin/titles/new").Body.String(), `href="/title.html?id=`, "a title that is not saved yet has none")
+}
+
+func TestACollectionIsNotMovedForwardByAStartedTitleInIt(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.seed(film("Alfa", "https://example.org/a", 80)) // id 1
+	e.seed(film("Beta", "https://example.org/b", 80)) // id 2
+	in := film("Zed", "https://example.org/z", 80)
+	in.Collections = []string{"Mix"}
+	e.seed(in) // id 3: in the collection, being watched
+	in2 := film("Yo", "https://example.org/y", 80)
+	in2.Collections = []string{"Mix"}
+	e.seed(in2)                                       // id 4
+	e.seed(film("Gama", "https://example.org/g", 80)) // id 5: being watched, not in a collection
+	require.NoError(t, e.store.SavePosition(ctx, 3, 0, 30, 100))
+	require.NoError(t, e.store.SavePosition(ctx, 5, 0, 30, 100))
+	require.NoError(t, e.srv.Reload(ctx))
+
+	body := e.get("/").Body.String()
+	var at []int
+	for _, name := range []string{"Gama", "Alfa", "Beta", "Mix"} {
+		i := strings.Index(body, ">"+name+"<")
+		require.Positive(t, i, name)
+		at = append(at, i)
+	}
+	assert.IsIncreasing(t, at, "a started film comes first, a collection only by its name: a started title in it does not move it forward")
+}
+
+func TestAPinnedTitleDoesNotPinItsCollectionWhenTheTitlesAreListedApart(t *testing.T) {
+	e := newEnv(t)
+	a := e.login()
+	e.seed(film("Alfa", "https://example.org/a", 80))
+	pinned := film("Zed připnutý", "https://example.org/z", 80)
+	pinned.Pinned, pinned.Collections = true, []string{"Mix"}
+	e.seed(pinned)
+	other := film("Yo", "https://example.org/y", 80)
+	other.Collections = []string{"Mix"}
+	e.seed(other)
+
+	pos := func(body string) (alfa, mix int) {
+		return strings.Index(body, ">Alfa<"), strings.Index(body, ">Mix<")
+	}
+	alfa, mix := pos(e.get("/").Body.String())
+	assert.Less(t, mix, alfa, "the titles are only in the collection: its pinned title pins it")
+
+	require.Equal(t, 303, a.post("/admin/settings", url.Values{"theme": {"dark"}, "coll_titles": {"apart"}}).Code)
+	body := e.get("/").Body.String()
+	alfa, mix = pos(body)
+	assert.Less(t, strings.Index(body, ">Zed připnutý<"), alfa, "listed apart, the pinned title is at the top")
+	assert.Less(t, alfa, mix, "and the collection goes by its name")
+}
+
+func TestRewatchResetsTheProgressOfATitleAndOfTheTicked(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.seed(film("Film", "https://example.org/f", 80))  // id 1
+	e.seed(film("Druhý", "https://example.org/d", 80)) // id 2
+	require.NoError(t, e.store.SavePosition(ctx, 1, 0, 30, 100))
+	require.NoError(t, e.store.SavePosition(ctx, 2, 0, 40, 100))
+	require.NoError(t, e.srv.Reload(ctx))
+	progress := func() map[int64]int { m, err := e.store.WatchProgress(ctx); require.NoError(t, err); return m }
+	require.Equal(t, 30, progress()[1])
+
+	a := e.login()
+	confirm := a.getPage("/admin/titles/1/reset-progress").Body.String()
+	assert.Contains(t, confirm, "Vynulovat rozkoukanost titulu „Film“", "the confirmation first")
+	assert.Equal(t, 30, progress()[1], "asking changes nothing")
+
+	require.Equal(t, 303, a.post("/admin/titles/1/reset-progress", url.Values{}).Code)
+	assert.Zero(t, progress()[1], "the title is not started any more")
+	assert.Equal(t, 40, progress()[2], "the other one is untouched")
+
+	require.Equal(t, 303, a.post("/admin/titles/reset-progress", url.Values{"title": {"2"}}).Code)
+	assert.Empty(t, progress())
+	assert.Contains(t, a.getPage("/admin/titles/1").Body.String(), `href="/admin/titles/1/reset-progress"`, "the way to it is in the menu of the title")
+}
+
+func TestThePlaysOfTheTitlesDoNotMoveACollection(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.seed(film("Alfa", "https://example.org/a", 80)) // id 1
+	in := film("Zed", "https://example.org/z", 80)
+	in.Collections = []string{"Mix"}
+	e.seed(in) // id 2, played a lot
+	in2 := film("Yo", "https://example.org/y", 80)
+	in2.Collections = []string{"Mix"}
+	e.seed(in2)
+	for i := 0; i < 5; i++ {
+		require.NoError(t, e.store.MarkTitlePlayed(ctx, 2))
+	}
+	require.NoError(t, e.srv.Reload(ctx))
+	body := e.get("/").Body.String()
+	assert.Less(t, strings.Index(body, ">Alfa<"), strings.Index(body, ">Mix<"), "the collection goes by its name, not by the plays of a title in it")
+}
+
+func TestTheDetailOfAStartedTitleCanForgetTheProgress(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.seed(film("Film", "https://example.org/f", 80))
+	assert.NotContains(t, e.get("/title.html?id=1").Body.String(), `action="/reset-progress"`, "a title that was not started has nothing to forget")
+
+	require.NoError(t, e.store.SavePosition(ctx, 1, 0, 30, 100))
+	body := e.get("/title.html?id=1").Body.String()
+	assert.Contains(t, body, `action="/reset-progress"`, "the button is in the detail of a started title")
+	assert.Contains(t, body, `data-confirm=`, "and it asks first")
+
+	form := url.Values{"id": {"1"}, "back": {"/title.html?id=1"}}
+	r := httptest.NewRequest("POST", "/reset-progress", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	require.Equal(t, 303, w.Code)
+	assert.Equal(t, "/title.html?id=1", w.Header().Get("Location"))
+	m, err := e.store.WatchProgress(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, m[1])
+}
+
+func TestASeriesThatWasWatchedToTheEndStartsAgainFromNothing(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.seed(series("Seriál", model.EpisodeInput{URL: "https://example.org/e1"}, model.EpisodeInput{URL: "https://example.org/e2"}))
+	var eps []int64
+	for _, se := range e.srv.Catalog().Snapshot().Get(1).Seasons {
+		for _, ep := range se.Episodes {
+			eps = append(eps, ep.ID)
+		}
+	}
+	require.GreaterOrEqual(t, len(eps), 2)
+	for _, id := range eps[:len(eps)-1] {
+		require.NoError(t, e.store.MarkWatched(ctx, 1, id))
+	}
+	done, err := e.store.SeriesWatched(ctx, 1)
+	require.NoError(t, err)
+	assert.False(t, done, "one episode is still to watch")
+
+	e.get("/play?e=" + itoa(eps[len(eps)-1])) // the last one: still the same viewing
+	require.NoError(t, e.store.MarkWatched(ctx, 1, eps[len(eps)-1]))
+	done, _ = e.store.SeriesWatched(ctx, 1)
+	require.True(t, done, "all of them are watched")
+
+	e.get("/play?e=" + itoa(eps[0])) // the next viewing begins
+	done, _ = e.store.SeriesWatched(ctx, 1)
+	assert.False(t, done, "everything was forgotten when a finished series is played again")
+	m, err := e.store.WatchProgress(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, m[1])
+}
+
+func TestTheCatalogShowsSimilarTitlesWhenNothingMatchesExactly(t *testing.T) {
+	e := newEnv(t)
+	e.seed(film("Mumínci", "https://example.org/m", 80))
+	e.seed(film("Auta", "https://example.org/a", 80))
+	exact := e.get("/?q=mum").Body.String()
+	assert.Contains(t, exact, ">Mumínci<")
+	assert.NotContains(t, exact, "ukazuji podobné")
+	body := e.get("/?q=muninci").Body.String()
+	assert.Contains(t, body, ">Mumínci<", "a typing mistake still finds it")
+	assert.NotContains(t, body, ">Auta<")
+	assert.Contains(t, body, "Nic přesně nenalezeno, ukazuji podobné.", "and says that these are similar ones")
+}
+
+func TestLockedTitleShowsAPadlockInTheAdminList(t *testing.T) {
+	a := newEnv(t).login()
+	form := url.Values{"type": {"film"}, "name": {"Zamčený"}, "url": {"https://example.org/z"}, "runtime_min": {"80"}, "audio_lang": {"cs"}, "locked": {"1"}}
+	require.Equal(t, 303, a.post("/admin/titles", form).Code)
+	require.Equal(t, 303, a.post("/admin/titles", url.Values{"type": {"film"}, "name": {"Volný"}, "url": {"https://example.org/v"}, "runtime_min": {"80"}, "audio_lang": {"cs"}}).Code)
+	body := a.getPage("/admin/titles").Body.String()
+	assert.Equal(t, 1, strings.Count(body, `class="lock-ico"`), "only the locked title has the padlock")
+	for _, row := range strings.Split(body, `<div class="item">`) {
+		if strings.Contains(row, `aria-label="Vybrat Zamčený"`) {
+			assert.Contains(t, row, "lock-ico", "the padlock is in the row of the locked title")
+		} else if strings.Contains(row, `aria-label="Vybrat Volný"`) {
+			assert.NotContains(t, row, "lock-ico")
+		}
+	}
+	// the form of the title keeps the switch
+	items := a.srv.Catalog().Snapshot().List(catalogQuery())
+	var id int64
+	for _, it := range items {
+		if it.Name == "Zamčený" {
+			id = it.ID
+			assert.True(t, it.Locked)
+		}
+	}
+	assert.Contains(t, a.getPage("/admin/titles/"+strconv.FormatInt(id, 10)).Body.String(), `name="locked" value="1" checked`)
+}
+
+func TestTheSelfSignedCertificateCanBeDownloadedByTheAdministrator(t *testing.T) {
+	e := newEnv(t)
+	assert.Equal(t, 303, e.get("/admin/certificate.crt").Code, "only after the login")
+	a := e.login()
+	assert.Equal(t, 404, a.getPage("/admin/certificate.crt").Code, "nothing to give without a certificate of our own")
+}
+
+func TestTheHttpsSectionMakesACertificateForTheNamesTyped(t *testing.T) {
+	e := newEnv(t)
+	a := e.login()
+	body := a.getPage("/admin/settings/https").Body.String()
+	assert.Contains(t, body, "Vlastní certifikát zatím není")
+	assert.Contains(t, body, "Vygenerovat certifikát")
+
+	w := a.post("/admin/settings/https", url.Values{"hosts": {"videosat.local, 192.168.1.50"}})
+	require.Equal(t, 303, w.Code)
+	assert.Contains(t, w.Header().Get("Location"), "ok=", "made")
+
+	body = a.getPage("/admin/settings/https").Body.String()
+	assert.Contains(t, body, "videosat.local")
+	assert.Contains(t, body, "192.168.1.50")
+	assert.Contains(t, body, "https se zapne po restartu", "the server does not speak https yet in this setup")
+	dl := a.getPage("/admin/certificate.crt")
+	assert.Equal(t, 200, dl.Code, "and it can be downloaded to be trusted")
+	assert.Contains(t, dl.Body.String(), "BEGIN CERTIFICATE")
+}
+
+func TestAdministrationIconAndTabHaveNoBadgeWhenNothingWaits(t *testing.T) {
+	e := newEnv(t)
+	assert.Contains(t, e.get("/").Body.String(), `class="btn icon admin-link"`, "the icon is the shared one")
+	assert.NotContains(t, e.get("/").Body.String(), "badge-n", "no badge without anything to check")
+	body := e.login().getPage("/admin/titles").Body.String()
+	assert.Contains(t, body, ">Fronta</a>")
+	assert.NotContains(t, body, "nbadge")
+}
+
+func TestTheDetailShowsTheLanguageAndSubtitlesOnlyOfATitleThatIsNotCzech(t *testing.T) {
+	e := newEnv(t)
+	czech := film("České", "https://example.org/c", 80)
+	czech.AudioLang, czech.SubtitleLangs = ptr("cs"), []string{"en"}
+	e.seed(czech) // id 1
+	foreign := film("Cizí", "https://example.org/f", 80)
+	foreign.AudioLang, foreign.SubtitleLangs = ptr("en"), []string{"cs"}
+	e.seed(foreign) // id 2
+
+	cz := e.get("/title.html?id=1").Body.String()
+	assert.NotContains(t, cz, "titulky", "a Czech title says nothing about the subtitles")
+	assert.NotContains(t, cz, "čeština", "nor about the language")
+
+	en := e.get("/title.html?id=2").Body.String()
+	assert.Contains(t, en, "České titulky", "a title that is not Czech says that it has Czech subtitles")
+	assert.Contains(t, en, "angličtina")
+}
+
+func TestTheTileOfAForeignTitleSaysItHasSubtitles(t *testing.T) {
+	e := newEnv(t)
+	f := film("Cizí", "https://example.org/f", 80)
+	f.AudioLang, f.SubtitleLangs = ptr("en"), []string{"cs"}
+	e.seed(f)
+	nosub := film("Bez titulků", "https://example.org/n", 80)
+	nosub.AudioLang = ptr("en")
+	e.seed(nosub)
+	cz := film("České", "https://example.org/c", 80)
+	cz.AudioLang, cz.SubtitleLangs = ptr("cs"), []string{"en"}
+	e.seed(cz)
+	body := e.get("/").Body.String()
+	assert.Contains(t, body, "EN &#43; tit", "a foreign title with Czech subtitles")
+	assert.Contains(t, body, ">EN<", "and one without them")
+	assert.NotContains(t, body, "tit. EN", "a Czech title says nothing, whatever subtitles it has")
+	assert.NotContains(t, body, "tit. CZ", "only the mark \"+ tit\", not the language of the subtitles")
+	assert.NotContains(t, body, "dabing", "dubbing is not said")
+}
+
+func TestOnlyCzechSubtitlesOfANonCzechNonSlovakTitleAreSaid(t *testing.T) {
+	e := newEnv(t)
+	slovak := film("Slovenské", "https://example.org/s", 80)
+	slovak.AudioLang, slovak.SubtitleLangs = ptr("sk"), []string{"cs"}
+	e.seed(slovak)
+	german := film("Německé", "https://example.org/d", 80)
+	german.AudioLang, german.SubtitleLangs = ptr("de"), []string{"en"}
+	e.seed(german)
+	body := e.get("/").Body.String()
+	assert.Contains(t, body, ">SK<", "a Slovak title is only SK, whatever it has")
+	assert.NotContains(t, body, "SK &#43; tit")
+	assert.Contains(t, body, ">DE<", "English subtitles do not matter")
+	assert.NotContains(t, body, "DE &#43; tit")
+	assert.NotContains(t, e.get("/title.html?id=1").Body.String(), "České titulky")
+}
+
+func TestAViewingCountsOnlyAfterEnoughNetPlayingTime(t *testing.T) {
+	e := newEnvWith(t, nil, &fakeStreamer{host: "https://prehraj.to/"}) // a film that the player can play
+	ctx := context.Background()
+	e.seed(film("Film", "https://prehraj.to/f/bba9df9442a58b43", 90)) // id 1
+	report := func(form string) {
+		r := httptest.NewRequest("POST", "/position?t=1", strings.NewReader(form))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		require.Equal(t, 204, w.Code)
+	}
+	plays := func() int { return e.srv.Catalog().Snapshot().Get(1).PlayCount }
+	pos := func() int { n, err := e.store.Position(ctx, 1, 0); require.NoError(t, err); return n }
+
+	e.get("/play?t=1") // a click on the play: through the player nothing counts yet
+	assert.Zero(t, plays(), "a click is not a play")
+
+	report("s=120&d=5400&p=100") // 100 s of playing: clicking through
+	assert.Zero(t, pos(), "nothing is saved yet")
+	assert.Zero(t, plays())
+
+	report("s=400&d=5400&p=310&c=1") // 310 s of playing: now it is a play
+	assert.Equal(t, 400, pos(), "the position is saved")
+	require.NoError(t, e.srv.Reload(ctx))
+	assert.Equal(t, 1, plays(), "and it counts once")
+	assert.True(t, e.srv.Catalog().Snapshot().Get(1).Seen, "a title that is being watched for long enough has been seen")
+
+	report("s=410&d=5400&p=5") // a quick look at an already started video (a click into the middle) leaves the saved position alone
+	assert.Equal(t, 400, pos())
+
+	report("s=500&d=5400&p=70") // carrying on after a pause: a saved position moves on without the five minutes again
+	assert.Equal(t, 500, pos())
+
+	short := httptest.NewRequest("POST", "/position?t=1", strings.NewReader("s=200&d=400&p=210")) // a short video needs half of its length
+	short.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	e.h.ServeHTTP(httptest.NewRecorder(), short)
+	assert.Equal(t, 200, pos())
+}
+
+func TestSeenIsSetByWatchingToTheEndAndByHandAndFiltered(t *testing.T) {
+	e := newEnvWith(t, nil, &fakeStreamer{host: "https://prehraj.to/"})
+	ctx := context.Background()
+	e.seed(film("Dokoukaný", "https://prehraj.to/a/bba9df9442a58b43", 90), // id 1
+		film("Nový", "https://prehraj.to/b/bba9df9442a58b44", 90)) // id 2
+	report := func(q, form string) {
+		r := httptest.NewRequest("POST", "/position?"+q, strings.NewReader(form))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		require.Equal(t, 204, w.Code)
+	}
+	seen := func(id int64) bool { return e.srv.Catalog().Snapshot().Get(id).Seen }
+
+	report("t=1", "s=2000&d=5400&p=100")
+	assert.False(t, seen(1), "clicking through: not seen")
+	report("t=1", "s=2000&d=5400&p=400&c=1")
+	assert.True(t, seen(1), "started (for long enough): it has been seen")
+	report("t=1", "s=5200&d=5400&p=900") // 96 %: the end titles do not have to be watched
+	assert.True(t, seen(1), "watched to the end: still seen")
+	pos, err := e.store.Position(ctx, 1, 0)
+	require.NoError(t, err)
+	assert.Zero(t, pos, "and the progress is gone")
+
+	// the filter shows what was not seen yet
+	body := e.get("/?unseen=1").Body.String()
+	assert.Contains(t, body, ">Nový<")
+	assert.NotContains(t, body, ">Dokoukaný<")
+	all := e.get("/").Body.String()
+	assert.Contains(t, all, ">Dokoukaný<")
+	assert.Contains(t, all, `class="seen-ico"`, "the mark of a seen title")
+
+	// by hand: from the detail and from the list
+	post := func(path string, form url.Values) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		return w
+	}
+	require.Equal(t, 303, post("/seen", url.Values{"id": {"2"}, "seen": {"1"}}).Code)
+	assert.True(t, seen(2))
+	require.Equal(t, 303, post("/seen", url.Values{"id": {"2"}, "seen": {"0"}}).Code)
+	assert.False(t, seen(2), "unmarked")
+
+	a := e.login()
+	require.Equal(t, 303, a.post("/admin/titles/seen", url.Values{"do": {"seen"}, "title": {"1", "2"}}).Code)
+	assert.True(t, seen(1) && seen(2), "the ticked titles of the list")
+	require.Equal(t, 303, a.post("/admin/titles/seen", url.Values{"do": {"unseen"}, "title": {"1"}}).Code)
+	assert.False(t, seen(1))
+}
+
+func TestASeriesIsSeenWhenAllItsEpisodesAreWatchedAndTheSwitchIsInTheForm(t *testing.T) {
+	e := newEnv(t)
+	e.seed(series("Seriál", model.EpisodeInput{URL: "https://example.org/e1"}, model.EpisodeInput{URL: "https://example.org/e2"}))
+	var eps []int64
+	for _, se := range e.srv.Catalog().Snapshot().Get(1).Seasons {
+		for _, ep := range se.Episodes {
+			eps = append(eps, ep.ID)
+		}
+	}
+	report := func(id int64) {
+		r := httptest.NewRequest("POST", "/position?e="+itoa(id), strings.NewReader("s=640&d=660&p=620"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		require.Equal(t, 204, w.Code)
+	}
+	for i, id := range eps {
+		assert.False(t, e.srv.Catalog().Snapshot().Get(1).Seen, "not before the last episode (%d of %d)", i, len(eps))
+		report(id)
+	}
+	assert.True(t, e.srv.Catalog().Snapshot().Get(1).Seen, "all the episodes were watched: the series is seen")
+
+	a := e.login()
+	assert.Contains(t, a.getPage("/admin/titles/1").Body.String(), `name="seen" value="1" checked`, "the switch in the form of the title")
+	require.Equal(t, 303, a.post("/admin/titles/1", url.Values{"type": {"series"}, "name": {"Seriál"}}).Code) // the switch is not sent: unmarked
+	assert.False(t, e.srv.Catalog().Snapshot().Get(1).Seen)
+}
+
+func TestResolutionIsShownAndSurvivesSavingTheTitleForm(t *testing.T) {
+	e := newEnv(t)
+	f := film("Akt", "https://prehraj.to/akt/aaaaaaaaaaaa", 80)
+	f.Resolution = ptr(720)
+	ep := model.EpisodeInput{URL: "https://prehraj.to/e/bbbbbbbbbbbb", Resolution: ptr(1080)}
+	e.seed(f, series("Pingu", ep))
+	a := e.login()
+
+	assert.Contains(t, a.getPage("/admin/titles/1").Body.String(), "Rozlišení záznamu: 720p", "the film form says it")
+	assert.Contains(t, a.getPage("/admin/titles/2").Body.String(), "<td class=\"dim\">1080p</td>", "the list of the episodes has a column of it")
+	assert.Contains(t, a.getPage("/title.html?id=1").Body.String(), "720p", "the detail of a film says it")
+
+	// the form of the title does not have the resolution, saving it must not forget it
+	w := a.post("/admin/titles/1", url.Values{"type": {"film"}, "name": {"Akt"}, "url": {"https://prehraj.to/akt/aaaaaaaaaaaa"}, "runtime_min": {"80"}})
+	require.Equal(t, 303, w.Code, w.Body.String())
+	got, err := e.store.GetTitle(context.Background(), 1)
+	require.NoError(t, err)
+	require.NotNil(t, got.Resolution)
+	assert.Equal(t, 720, *got.Resolution)
+
+	// another link is another recording: its resolution is not known
+	w = a.post("/admin/titles/1", url.Values{"type": {"film"}, "name": {"Akt"}, "url": {"https://prehraj.to/akt/cccccccccccc"}, "runtime_min": {"80"}})
+	require.Equal(t, 303, w.Code)
+	got, _ = e.store.GetTitle(context.Background(), 1)
+	assert.Nil(t, got.Resolution)
 }

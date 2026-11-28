@@ -2,9 +2,11 @@ package importer
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 
-	"katalog/internal/model"
+	"videosat/internal/model"
 )
 
 // episodeGaps compares the episodes that exist (have: season -> set of episode numbers) with how many the seasons should have
@@ -44,6 +46,9 @@ func episodeGaps(have map[int]map[int]bool, counts []int) (found, expected int, 
 	return found, expected, strings.Join(parts, ", ")
 }
 
+// reEpisodeRange is the name of a recording of several episodes ("Díly 18–20").
+var reEpisodeRange = regexp.MustCompile(`^Díly (\d+)–(\d+)$`)
+
 // haveOf lists the episodes of a catalog title by season.
 func haveOf(t model.Title) map[int]map[int]bool {
 	have := map[int]map[int]bool{}
@@ -53,6 +58,13 @@ func haveOf(t model.Title) map[int]map[int]bool {
 		}
 		for _, e := range s.Episodes {
 			have[s.Number][e.Number] = true
+			if m := reEpisodeRange.FindStringSubmatch(deref(e.Name)); m != nil { // one recording holds several episodes
+				from, _ := strconv.Atoi(m[1])
+				to, _ := strconv.Atoi(m[2])
+				for n := from; n <= to && n-from < 20; n++ {
+					have[s.Number][n] = true
+				}
+			}
 		}
 	}
 	return have
@@ -80,13 +92,13 @@ func applyExpectation(c *Coverage, t model.Title, w Wanted) {
 	c.Missing = append(kept, fmt.Sprintf("díly %d z %d (chybí %s)", found, expected, missing))
 }
 
-// expectNotes says how complete a found series is compared with the expectation (for the note of the import).
+// expectNotes says how complete a found series is compared with the expectation (for the note of the import); a complete one has no note.
 func expectNotes(j job) []string {
 	counts := j.w.ExpectedCounts()
 	if len(counts) == 0 || len(j.title.Seasons) == 0 {
 		return nil
 	}
-	have := map[int]map[int]bool{}
+	have := acceptedEpisodes(j.w.Accepted) // an episode the owner accepted as missing counts as present
 	for _, s := range j.title.Seasons {
 		if have[s.Number] == nil {
 			have[s.Number] = map[int]bool{}
@@ -97,7 +109,14 @@ func expectNotes(j job) []string {
 	}
 	found, expected, missing := episodeGaps(have, counts)
 	if found == expected {
-		return []string{fmt.Sprintf("all %d expected episodes found", expected)}
+		return nil // everything is there: nothing to look at, so the import is not left in the queue for a check
 	}
 	return []string{fmt.Sprintf("found %d of %d expected episodes (missing %s)", found, expected, missing)}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

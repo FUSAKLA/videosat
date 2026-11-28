@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"katalog/internal/model"
+	"videosat/internal/model"
 )
 
 const maxSearchHistory = 50

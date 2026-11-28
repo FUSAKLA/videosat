@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"katalog/internal/settings"
+	"videosat/internal/settings"
 )
 
 // SetSettings attaches the configuration that the API reads and edits (nil: the endpoints answer 404).

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"katalog/internal/importer/titles"
+	"videosat/internal/importer/titles"
 )
 
 type (

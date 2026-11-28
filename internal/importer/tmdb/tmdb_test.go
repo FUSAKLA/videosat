@@ -150,3 +150,10 @@ func TestMatchIDDoesNotNeedACreatorOrADescription(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 95860, id)
 }
+
+func TestCountryNamesAreCzechAndKeepTheUnknownCodes(t *testing.T) {
+	assert.Equal(t, "Česko, Slovensko", CountryNames([]string{"CZ", "SK"}))
+	assert.Equal(t, "USA, Velká Británie", CountryNames([]string{"us", "GB", "US"}), "each once, any letter case")
+	assert.Equal(t, "Česko, XX", CountryNames([]string{"CZ", "XX"}), "an unknown code stays as it is")
+	assert.Empty(t, CountryNames(nil))
+}

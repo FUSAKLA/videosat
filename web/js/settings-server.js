@@ -39,9 +39,15 @@
     fields.forEach(function (el) { if (el.type === 'checkbox') el.checked = el.defaultChecked; else el.value = el.defaultValue; el.dispatchEvent(new Event('input', { bubbles: true })); });
     refresh();
   });
+  var confirmed = false;
   form.addEventListener('submit', function (ev) {
     var n = refresh();
-    if (n > 0 && !window.confirm((n === 1 ? 'Tato změna se projeví' : 'Tyto změny (' + n + ') se projeví') + ' až po restartu serveru. Uložit?')) ev.preventDefault();
+    if (n > 0 && !confirmed) {
+      ev.preventDefault();
+      window.askConfirm((n === 1 ? 'Tato změna se projeví' : 'Tyto změny (' + n + ') se projeví') + ' až po restartu serveru. Uložit?', 'Uložit').then(function (ok) {
+        if (ok) { confirmed = true; if (form.requestSubmit) form.requestSubmit(ev.submitter || undefined); else form.submit(); }
+      });
+    }
   });
   refresh();
 })();

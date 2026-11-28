@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"videosat/internal/model"
 )
 
 const (
@@ -177,7 +178,7 @@ func ThumbURL(pageURL string) string {
 	if err != nil {
 		return ""
 	}
-	if h := strings.ToLower(u.Hostname()); h != "prehraj.to" && !strings.HasSuffix(h, ".prehraj.to") {
+	if !model.IsPrehrajHost(u.Hostname()) {
 		return ""
 	}
 	hash := path.Base(strings.TrimRight(u.Path, "/"))
@@ -185,4 +186,36 @@ func ThumbURL(pageURL string) string {
 		return ""
 	}
 	return "https://thumb.prehrajto.cz/" + strings.Join(strings.Split(hash[:6], ""), "/") + "/" + hash + "/1.jpg"
+}
+
+// GIFFromFiles joins JPEG files (the snapshots of a stored video, in the order they are given) into the looping preview, with at most
+// maxPreviewFrames of them spread evenly over the list; when the animation is too big, it is made again from fewer frames.
+func GIFFromFiles(paths []string) ([]byte, error) {
+	var lastErr error
+	for n := maxPreviewFrames; n >= 6; n -= 4 {
+		picked := paths
+		if len(paths) > n {
+			picked = make([]string, 0, n)
+			for i := 0; i < n; i++ {
+				picked = append(picked, paths[i*len(paths)/n])
+			}
+		}
+		frames := make([][]byte, 0, len(picked))
+		for _, p := range picked {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return nil, err
+			}
+			frames = append(frames, b)
+		}
+		b, err := buildGIF(frames)
+		if err == nil {
+			return b, nil
+		}
+		lastErr = err
+		if len(paths) <= n && len(paths) < 6 {
+			break
+		}
+	}
+	return nil, lastErr
 }

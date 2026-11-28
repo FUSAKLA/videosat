@@ -3,16 +3,19 @@ package pages
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
-	"katalog/internal/catalog"
-	"katalog/internal/db"
-	"katalog/internal/media"
-	"katalog/internal/model"
+	"videosat/internal/catalog"
+	"videosat/internal/db"
+	"videosat/internal/importer"
+	"videosat/internal/importer/tmdb"
+	"videosat/internal/media"
+	"videosat/internal/model"
 )
 
 type titleRow struct {
@@ -24,12 +27,17 @@ type titleRow struct {
 	Info    string
 	Saved   string // "Uloženo 3/12": how many of its videos are stored locally (empty without local videos)
 	Poster  string
+	CsfdURL string // the page of the title on ČSFD and on TMDB, empty without a link
+	TmdbURL string
 	Missing string // what the title lacks ("plakát, preview"), empty when complete
+	Locked  bool   // locked against the importer: shown with a padlock
 }
 
 type titlesPageData struct {
 	adminBase
 	Q, Type string
+	Problem bool // only the titles that lack something (state=problem)
+	Broken  int  // how many titles lack something (of the search and the type)
 	Rows    []titleRow
 	// CanRescan: the importer runs, so the links can be checked; CanDirectors: a TMDB key is set
 	CanRescan, CanDirectors bool
@@ -40,8 +48,8 @@ type titlesPageData struct {
 
 func (p *Pages) titlesList(w http.ResponseWriter, r *http.Request, sid string) {
 	q := r.URL.Query()
-	d := titlesPageData{adminBase: p.base(r, sid, "Tituly", "titles"), Q: strings.TrimSpace(q.Get("q")), Type: q.Get("type"), CanRescan: p.Importer != nil}
-	d.CanDirectors = d.CanRescan && p.Importer.CanLookupDirectors()
+	d := titlesPageData{adminBase: p.base(r, sid, "Tituly", "titles"), Q: strings.TrimSpace(q.Get("q")), Type: q.Get("type"), Problem: q.Get("state") == "problem", CanRescan: p.importer() != nil}
+	d.CanDirectors = d.CanRescan && p.importer().CanLookupDirectors()
 	d.CanDownload = p.videosOn()
 	var local map[int64]db.LocalSummary
 	if d.CanDownload {
@@ -54,7 +62,7 @@ func (p *Pages) titlesList(w http.ResponseWriter, r *http.Request, sid string) {
 	d.HasVideos = slices.ContainsFunc(p.Catalog.Snapshot().List(catalog.Query{Type: model.TypeVideo}), func(*catalog.Item) bool { return true })
 	d.Back = "?" + r.URL.RawQuery
 	for _, it := range p.Catalog.Snapshot().List(catalog.Query{Q: d.Q, Type: d.Type, Sort: "name"}) {
-		row := titleRow{ID: it.ID, Name: it.Name, Type: typeLabel(it.Type), Tags: it.Tags, Colls: it.Collections}
+		row := titleRow{ID: it.ID, Name: it.Name, Type: typeLabel(it.Type), Tags: it.Tags, Colls: it.Collections, Locked: it.Locked}
 		if it.Type == model.TypeSeries {
 			row.Info = seasonsLabel(it.SeasonCount) + ", " + episodesLabel(it.EpisodeCount)
 		} else {
@@ -69,7 +77,17 @@ func (p *Pages) titlesList(w http.ResponseWriter, r *http.Request, sid string) {
 				row.Saved += ", chyb " + strconv.Itoa(l.Failed)
 			}
 		}
+		if it.CsfdURL != nil && strings.HasPrefix(*it.CsfdURL, "https://") {
+			row.CsfdURL = *it.CsfdURL
+		}
+		row.TmdbURL = tmdbPageURL(it.Type, it.TmdbID)
 		row.Missing = strings.Join(missingParts(it), ", ")
+		if row.Missing != "" {
+			d.Broken++
+		}
+		if d.Problem && row.Missing == "" {
+			continue
+		}
 		d.Rows = append(d.Rows, row)
 	}
 	p.render(w, http.StatusOK, "admin_titles.html", d)
@@ -121,11 +139,15 @@ func missingParts(it *catalog.Item) []string {
 type titleForm struct {
 	Type, Name, OriginalName, Description, Year, AgeMin string
 	AudioLang, URL, RuntimeMin, CsfdPercent, CsfdURL    string
+	Resolution                                          string // of the recording of a film, shown only ("720p")
 	IsDubbed                                            bool
-	Pinned                                              bool
+	Pinned, Locked                                      bool
 	SubtitleLangs, Tags                                 string
 	PosterFile, PreviewFile                             string
 	Collection, Director                                string
+	Seen                                                bool   // seen already (set apart from the rest of the title)
+	TmdbURL                                             string // the page on TMDB; the id is stored apart from the rest of the title
+	Country                                             string
 }
 
 type mediaChoice struct {
@@ -145,6 +167,7 @@ type episodeRow struct {
 	Number      int
 	Name, URL   string
 	Runtime     string
+	Resolution  string // "720p", empty when not known
 	Poster      string
 	Preview     string
 	First, Last bool
@@ -252,8 +275,8 @@ func kb(n int64) string {
 }
 
 func (p *Pages) editData(r *http.Request, sid string, id int64, f titleForm) (titleEditData, error) {
-	d := titleEditData{adminBase: p.base(r, sid, "Titul", "titles"), ID: id, Form: f, IsSeries: f.Type == model.TypeSeries, CanRescan: p.Importer != nil, CanDirectors: p.Importer != nil && p.Importer.CanLookupDirectors(), Limits: p.limitHints(), Collections: p.Catalog.Snapshot().Collections()}
-	if id == 0 && p.Importer != nil { // adding a title by hand is a tab of the Add page
+	d := titleEditData{adminBase: p.base(r, sid, "Titul", "titles"), ID: id, Form: f, IsSeries: f.Type == model.TypeSeries, CanRescan: p.importer() != nil, CanDirectors: p.importer() != nil && p.importer().CanLookupDirectors(), Limits: p.limitHints(), Collections: p.Catalog.Snapshot().Collections()}
+	if id == 0 && p.importer() != nil { // adding a title by hand is a tab of the Add page
 		d.Active = "importer-add"
 	}
 	var err error
@@ -294,9 +317,9 @@ func formFromTitle(t *model.Title) titleForm {
 	return titleForm{
 		Type: t.Type, Name: t.Name, OriginalName: str(t.OriginalName), Description: str(t.Description),
 		Year: intStr(t.Year), AgeMin: intStr(t.AgeMin), AudioLang: str(t.AudioLang), URL: str(t.URL),
-		RuntimeMin: intStr(t.RuntimeMin), CsfdPercent: intStr(t.CsfdPercent), CsfdURL: str(t.CsfdURL),
-		IsDubbed: t.IsDubbed, Pinned: t.Pinned, SubtitleLangs: strings.Join(t.SubtitleLangs, ", "), Tags: strings.Join(t.Tags, ", "),
-		PosterFile: str(t.PosterFile), PreviewFile: str(t.PreviewFile), Collection: strings.Join(t.Collections, ", "), Director: str(t.Director),
+		RuntimeMin: intStr(t.RuntimeMin), Resolution: resolutionLabel(t.Resolution), CsfdPercent: intStr(t.CsfdPercent), CsfdURL: str(t.CsfdURL),
+		IsDubbed: t.IsDubbed, Pinned: t.Pinned, Locked: t.Locked, SubtitleLangs: strings.Join(t.SubtitleLangs, ", "), Tags: strings.Join(t.Tags, ", "),
+		PosterFile: str(t.PosterFile), PreviewFile: str(t.PreviewFile), Collection: strings.Join(t.Collections, ", "), Director: str(t.Director), Country: str(t.Country), Seen: t.Seen, TmdbURL: tmdbPageURL(t.Type, t.TmdbID),
 	}
 }
 
@@ -342,7 +365,7 @@ func seasonViews(t *model.Title) []seasonView {
 			sv.Name = *s.Name
 		}
 		for i, e := range s.Episodes {
-			er := episodeRow{ID: e.ID, Number: e.Number, URL: e.URL, Runtime: intStr(e.RuntimeMin), First: i == 0, Last: i == len(s.Episodes)-1}
+			er := episodeRow{ID: e.ID, Number: e.Number, URL: e.URL, Runtime: intStr(e.RuntimeMin), Resolution: resolutionLabel(e.Resolution), First: i == 0, Last: i == len(s.Episodes)-1}
 			if e.PosterFile != nil {
 				er.Poster = *e.PosterFile
 			}
@@ -394,8 +417,8 @@ func (p *Pages) readTitleForm(r *http.Request, typ string) (titleForm, model.Tit
 	f := titleForm{
 		Type: typ, Name: v("name"), OriginalName: v("original_name"), Description: v("description"), Year: v("year"),
 		AgeMin: v("age_min"), AudioLang: v("audio_lang"), URL: v("url"), RuntimeMin: v("runtime_min"),
-		CsfdPercent: v("csfd_percent"), CsfdURL: v("csfd_url"), IsDubbed: v("is_dubbed") != "", Pinned: v("pinned") != "",
-		SubtitleLangs: v("subtitle_langs"), Tags: v("tags"), PosterFile: v("poster_file"), PreviewFile: v("preview_file"), Collection: v("collection"), Director: v("director"),
+		CsfdPercent: v("csfd_percent"), CsfdURL: v("csfd_url"), IsDubbed: v("is_dubbed") != "", Pinned: v("pinned") != "", Locked: v("locked") != "",
+		SubtitleLangs: v("subtitle_langs"), Tags: v("tags"), PosterFile: v("poster_file"), PreviewFile: v("preview_file"), Collection: v("collection"), Director: v("director"), Country: v("country"), Seen: v("seen") != "", TmdbURL: strings.TrimSpace(v("tmdb_url")),
 	}
 	fields := map[string]string{}
 	general := ""
@@ -423,13 +446,16 @@ func (p *Pages) readTitleForm(r *http.Request, typ string) (titleForm, model.Tit
 		}
 		*up.target = mf.File
 	}
+	if _, _, err := parseTMDBField(f.TmdbURL, typ); err != nil {
+		fields["tmdb_url"] = err.Error()
+	}
 	in := model.TitleInput{
 		Type: typ, Name: f.Name, OriginalName: opt(f.OriginalName), Description: opt(f.Description),
 		Year: parseInt(f.Year, "year", fields), AgeMin: parseInt(f.AgeMin, "age_min", fields),
-		AudioLang: opt(f.AudioLang), IsDubbed: f.IsDubbed, Pinned: f.Pinned, SubtitleLangs: splitList(f.SubtitleLangs),
+		AudioLang: opt(f.AudioLang), IsDubbed: f.IsDubbed, Pinned: f.Pinned, Locked: f.Locked, SubtitleLangs: splitList(f.SubtitleLangs),
 		URL: opt(f.URL), RuntimeMin: parseInt(f.RuntimeMin, "runtime_min", fields),
 		CsfdPercent: parseInt(f.CsfdPercent, "csfd_percent", fields), CsfdURL: opt(f.CsfdURL),
-		PosterFile: opt(f.PosterFile), PreviewFile: opt(f.PreviewFile), Collections: splitList(f.Collection), Director: opt(f.Director), Tags: splitList(f.Tags),
+		PosterFile: opt(f.PosterFile), PreviewFile: opt(f.PreviewFile), Collections: splitList(f.Collection), Director: opt(f.Director), Country: opt(f.Country), Tags: splitList(f.Tags),
 	}
 	return f, in, fields, general
 }
@@ -458,9 +484,16 @@ func (p *Pages) saveTitle(w http.ResponseWriter, r *http.Request, sid string, id
 		if id == 0 {
 			id, err = p.Store.CreateTitle(r.Context(), in)
 		} else {
+			if cur, gerr := p.Store.GetTitle(r.Context(), id); gerr == nil {
+				in.Resolution = cur.Resolution // not in the form: kept (the database forgets it when the link changes)
+			}
 			err = p.Store.UpdateTitle(r.Context(), id, in)
 		}
 		if err == nil {
+			p.applyTMDB(r, id, typ, f.TmdbURL)
+			if _, err := p.Store.SetSeen(r.Context(), f.Seen, id); err != nil {
+				p.Log.Warn("setting seen", "title", id, "error", err)
+			}
 			if p.reloadOrFail(w, r, sid) {
 				redirectOK(w, r, "/admin/titles/"+itoa(id), "Uloženo")
 			}
@@ -572,5 +605,131 @@ func (p *Pages) titlesDelete(w http.ResponseWriter, r *http.Request, sid string)
 	}
 	if p.reloadOrFail(w, r, sid) {
 		redirectOK(w, r, "/admin/titles", "Smazáno titulů: "+itoa(int64(n)))
+	}
+}
+
+// tmdbPageURL is the address of the title's page on TMDB ("" without one).
+func tmdbPageURL(typ string, id *int) string {
+	if id == nil {
+		return ""
+	}
+	kind := "movie"
+	if typ == model.TypeSeries {
+		kind = "tv"
+	}
+	return "https://www.themoviedb.org/" + kind + "/" + strconv.Itoa(*id)
+}
+
+// parseTMDBField reads the address typed in the form: empty = no link (id 0). The page has to be of the right kind (a series
+// needs a /tv/ page, a film a /movie/ page).
+func parseTMDBField(text, typ string) (id int, set bool, err error) {
+	if text == "" {
+		return 0, false, nil
+	}
+	series, id, err := tmdb.ParseRef(text)
+	if err != nil {
+		return 0, false, errors.New("Zadej adresu stránky na themoviedb.org, např. https://www.themoviedb.org/tv/57911-doraemon.")
+	}
+	if series != (typ == model.TypeSeries) {
+		if series {
+			return 0, false, errors.New("Tohle je seriál na TMDB, ale titul je film.")
+		}
+		return 0, false, errors.New("Tohle je film na TMDB, ale titul je seriál.")
+	}
+	return id, true, nil
+}
+
+// applyTMDB stores the link to TMDB the form gave (after the title is saved) and queues the lookup of what the title lacks. The
+// score is kept while the page stays the same.
+func (p *Pages) applyTMDB(r *http.Request, id int64, typ, text string) {
+	want, _, _ := parseTMDBField(text, typ)
+	var cur, pct int
+	if it := p.Catalog.Snapshot().Get(id); it != nil {
+		if it.TmdbID != nil {
+			cur = *it.TmdbID
+		}
+		if it.TmdbPercent != nil {
+			pct = *it.TmdbPercent
+		}
+	}
+	if want == cur {
+		return
+	}
+	pct = 0 // the score belongs to the old page
+	if err := p.Store.SetTMDB(r.Context(), id, want, pct); err != nil {
+		slog.Warn("set TMDB link", "title", id, "err", err)
+		return
+	}
+	if want != 0 && p.importer() != nil && p.importer().CanLookupDirectors() {
+		if _, err := p.importer().EnqueueTasks(r.Context(), []string{importer.TaskUpdate}, []int64{id}); err != nil {
+			slog.Warn("queue the metadata of the title", "title", id, "err", err)
+		}
+	}
+}
+
+func (p *Pages) titleResetConfirm(w http.ResponseWriter, r *http.Request, sid string) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	it := p.Catalog.Snapshot().Get(id)
+	if it == nil {
+		p.notFound(w, r, sid)
+		return
+	}
+	p.confirm(w, r, sid, "Vynulovat rozkoukanost titulu „"+it.Name+"“? Zapomene se, kde jsi skončil a které díly jsi viděl (počet přehrání zůstane).", "/admin/titles/"+itoa(id)+"/reset-progress", "/admin/titles/"+itoa(id))
+}
+
+// titleReset forgets the progress of one title; titlesReset of the ticked titles of the list (the bulk page asked first).
+func (p *Pages) titleReset(w http.ResponseWriter, r *http.Request, sid string) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	n, err := p.Store.ResetProgress(r.Context(), id)
+	if err != nil {
+		p.serverError(w, r, sid, err)
+		return
+	}
+	if n == 0 {
+		p.notFound(w, r, sid)
+		return
+	}
+	if p.reloadOrFail(w, r, sid) {
+		redirectOK(w, r, "/admin/titles/"+itoa(id), "Rozkoukanost vynulována")
+	}
+}
+
+func (p *Pages) titlesReset(w http.ResponseWriter, r *http.Request, sid string) {
+	var ids []int64
+	for _, v := range r.PostForm["title"] {
+		if id, err := strconv.ParseInt(v, 10, 64); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	n, err := p.Store.ResetProgress(r.Context(), ids...)
+	if err != nil {
+		p.serverError(w, r, sid, err)
+		return
+	}
+	if p.reloadOrFail(w, r, sid) {
+		redirectOK(w, r, "/admin/titles", "Rozkoukanost vynulována u titulů: "+itoa(int64(n)))
+	}
+}
+
+// titlesSeen marks the ticked titles of the list as seen (do=seen) or not seen (do=unseen).
+func (p *Pages) titlesSeen(w http.ResponseWriter, r *http.Request, sid string) {
+	var ids []int64
+	for _, v := range r.PostForm["title"] {
+		if id, err := strconv.ParseInt(v, 10, 64); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	seen := r.PostFormValue("do") == "seen"
+	n, err := p.Store.SetSeen(r.Context(), seen, ids...)
+	if err != nil {
+		p.serverError(w, r, sid, err)
+		return
+	}
+	if p.reloadOrFail(w, r, sid) {
+		msg := "Označeno jako neviděné: "
+		if seen {
+			msg = "Označeno jako viděné: "
+		}
+		redirectOK(w, r, titlesBack(r), msg+itoa(int64(n)))
 	}
 }

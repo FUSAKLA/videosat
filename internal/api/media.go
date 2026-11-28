@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"strings"
 
-	"katalog/internal/db"
-	"katalog/internal/media"
-	"katalog/internal/model"
+	"videosat/internal/db"
+	"videosat/internal/media"
+	"videosat/internal/model"
 )
 
 const multipartOverhead = 64 << 10

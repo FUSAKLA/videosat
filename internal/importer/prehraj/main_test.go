@@ -18,6 +18,7 @@ func TestParseEpisode(t *testing.T) {
 		ok    bool
 	}{
 		{"Bubáci a Hastrmani S01E19 1080p", Episode{1, 19}, true},
+		{"Timmy.Time.s03.e13.Timmy.and.the.Balloon", Episode{3, 13}, true},
 		{"Pohádky o mašinkách - S1E4 Pan Blahoš CS", Episode{1, 4}, true},
 		{"Čarodějné pohádky 1x11", Episode{1, 11}, true},
 		{"Pavouk lukáš - 32. díl - Arlův portrét", Episode{1, 32}, true},
@@ -56,6 +57,8 @@ func TestEpisodeName(t *testing.T) {
 		{"Timmy Time", "Timmy-Learns-To-Fly Xvid", "Timmy-Learns-To-Fly"},
 		{"Křemílek a Vochomůrka", "Křemílek a Vochomůrka S01E05 640x440", "Díl 5"},
 		{"Čarodějné pohádky", "(carodejne_pohadky)_drak_(animovany)-07 DVBT_CZ-(romin)", ""},
+		{"Červený trpaslík", "Červený trpaslík S01E05 (06) 1988 CZ dabing 1080p FHD Sebevědomí a Mindrák", "Sebevědomí a Mindrák"},
+		{"Bob a Bobek na cestách", "Bob a Bobek na cestách S01E14 (14) 2003 CZ dabing 1080p FHD Las Vegas", "Las Vegas"},
 	}
 	for _, tt := range tests {
 		if tt.want == "" {
@@ -64,6 +67,24 @@ func TestEpisodeName(t *testing.T) {
 		ep, _ := parseEpisode(tt.title)
 		if got := episodeName([]string{tt.series}, tt.title, ep); got != tt.want {
 			t.Errorf("episodeName(%q) = %q; chci %q", tt.title, got, tt.want)
+		}
+	}
+}
+
+func TestStripJunk(t *testing.T) {
+	for in, want := range map[string]string{
+		"06 1988 FHD Sebevědomí a Mindrák": "Sebevědomí a Mindrák",
+		"14 2003 FHD Las Vegas":            "Las Vegas",
+		"2003 Nový domov":                  "Nový domov",    // a year is never the start of a name
+		"101 dalmatinů":                    "101 dalmatinů", // a single number may be a part of the name
+		"1988":                             "1988",          // nothing would be left
+		"Timeslides EN byDejv":             "Timeslides",
+		"Šaman by_UgarE":                   "Šaman",
+		"Kde bydlí":                        "Kde bydlí", // a Czech word, not a signature
+		"EN":                               "EN",
+	} {
+		if got := StripJunk(in); got != want {
+			t.Errorf("StripJunk(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -115,7 +136,7 @@ func TestRankPrefersDubbedHigherQualityAndTypicalDuration(t *testing.T) {
 		{Title: "Film CZ dabing", MB: 300, Dur: 5500},
 		{Title: "Film CZ dabing 1080p", MB: 2000, Dur: 1200}, // a different duration than the others
 	}
-	got := rank(rs, true)
+	got := rank(rs, true, true)
 	if got[0].Title != "Film CZ dabing 720p" {
 		t.Errorf("the first should be the dubbed 720p, got %q", got[0].Title)
 	}
@@ -189,7 +210,7 @@ func TestClientRetriesAfter429WithGrowingWaits(t *testing.T) {
 	c.now = func() time.Time { return clock }
 	c.sleep = func(d time.Duration) { waits = append(waits, d); clock = clock.Add(d) }
 
-	body, err := c.Get(srv.URL)
+	body, err := c.Get(srv.URL + "/hledej/x")
 	if err != nil || string(body) != "ok" {
 		t.Fatalf("Get = %q, %v", body, err)
 	}
@@ -205,19 +226,21 @@ func TestClientRetriesAfter429WithGrowingWaits(t *testing.T) {
 }
 
 func TestClientKeepsTheRequestBudgetInASlidingWindow(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) }))
-	defer srv.Close()
 	clock := time.Unix(0, 0)
+	var sentAt []time.Time
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sentAt = append(sentAt, clock)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
 	c := NewClient(0, "")
 	c.jitter = false
 	c.now = func() time.Time { return clock }
 	c.sleep = func(d time.Duration) { clock = clock.Add(d) }
-	var sentAt []time.Time
 	for i := 0; i < 20; i++ {
-		if _, err := c.Get(fmt.Sprintf("%s/%d", srv.URL, i)); err != nil {
+		if _, err := c.Get(fmt.Sprintf("%s/hledej/%d", srv.URL, i)); err != nil {
 			t.Fatal(err)
 		}
-		sentAt = append(sentAt, c.last)
 	}
 	for i := range sentAt {
 		n := 0
@@ -232,6 +255,62 @@ func TestClientKeepsTheRequestBudgetInASlidingWindow(t *testing.T) {
 	}
 	if span := sentAt[19].Sub(sentAt[0]); span > 4*defaultWindow {
 		t.Errorf("20 requests took %v, the budget should allow about 5 per minute", span)
+	}
+	// the other pages (recordings) are not counted to the budget of the search, only paced
+	start := clock
+	for i := 0; i < 20; i++ {
+		if _, err := c.Get(fmt.Sprintf("%s/recording-%d/aaaaaaaaaaaa", srv.URL, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if span := clock.Sub(start); span > 20*c.PageDelay {
+		t.Errorf("20 pages of recordings took %v, they wait only for the pause between pages", span)
+	}
+	if b := c.Budget(); b.Used > 5 {
+		t.Errorf("the pages used the budget of the search: %+v", b)
+	}
+}
+
+func TestBudgetShrinksAfterOurOwn429AndGrowsBack(t *testing.T) {
+	refuse := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refuse {
+			refuse = false
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	clock := time.Unix(0, 0)
+	c := NewClient(0, "")
+	c.Logf = func(string, ...any) {}
+	c.jitter = false
+	c.now = func() time.Time { return clock }
+	c.sleep = func(d time.Duration) { clock = clock.Add(d) }
+	for i := 0; i < 4; i++ {
+		if _, err := c.Get(fmt.Sprintf("%s/hledej/a%d", srv.URL, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refuse = true // the fifth search, the last one of our budget, is refused: the budget was guessed too high
+	if _, err := c.Get(srv.URL + "/hledej/b"); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Budget().Limit; got != defaultLimit-1 {
+		t.Fatalf("budget after our own 429 = %d, want %d", got, defaultLimit-1)
+	}
+	for i := 0; i < growAfter+1; i++ { // a long run without a refusal
+		if _, err := c.Get(fmt.Sprintf("%s/hledej/c%d", srv.URL, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock = clock.Add(growBack)
+	if _, err := c.Get(srv.URL + "/hledej/d"); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Budget().Limit; got != defaultLimit {
+		t.Errorf("budget after a long run without a refusal = %d, want it back at %d", got, defaultLimit)
 	}
 }
 
@@ -304,11 +383,11 @@ func TestClientKeepsItsLimitWhenTheBanComesFromElsewhere(t *testing.T) {
 	c.jitter = false
 	c.now = func() time.Time { return clock }
 	c.sleep = func(d time.Duration) { clock = clock.Add(d) }
-	if _, err := c.Get(srv.URL); err != nil {
+	if _, err := c.Get(srv.URL + "/hledej/x"); err != nil {
 		t.Fatal(err)
 	}
-	if c.Limit != defaultLimit {
-		t.Errorf("limit = %d, want %d", c.Limit, defaultLimit)
+	if got := c.Budget().Limit; got != defaultLimit {
+		t.Errorf("limit = %d, want %d", got, defaultLimit)
 	}
 }
 
@@ -329,7 +408,7 @@ func TestNamedEpisodesOfASeriesWithoutNumbers(t *testing.T) {
 	for i, title := range titles {
 		pool[fmt.Sprint(i)] = Result{Title: title}
 	}
-	if anyNumbered(pool) {
+	if anyNumbered(pool, []string{"Statečná autíčka"}) {
 		t.Error("no recording has a number")
 	}
 	got := namedEpisodes(pool, []string{"Statečná autíčka"}, "Statečná autíčka")
@@ -416,7 +495,8 @@ func TestPlausibleEpisodeUsesTheYearAndTheUsualLength(t *testing.T) {
 		{"Ferda Mravenec 01x01 1984", 10 * 60, true},
 		{"Ferda Mravenec 01x01 1960", 10 * 60, false}, // an older series of the same name
 		{"Ferda Mravenec 01x01 2005", 10 * 60, true},  // episodes were shown later, not an older series
-		{"Ferda Mravenec 01x02", 22 * 60, true},       // a double episode
+		{"Ferda Mravenec 01x02", 22 * 60, false},      // a double episode: offered as another length, assigned by hand
+		{"Ferda Mravenec 01x02", 16 * 60, true},       // a longer cut of an episode
 		{"Ferda Mravenec komplet", 61 * 60, false},    // a whole season in one recording
 		{"Ferda Mravenec ukázka", 2 * 60, false},      // much shorter than an episode
 		{"Ferda Mravenec 01x03", 0, true},             // the length is not known

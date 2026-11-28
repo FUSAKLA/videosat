@@ -51,6 +51,8 @@ func TestParseTitleOfAFilm(t *testing.T) {
 	assert.Equal(t, []string{"Dobrodružný", "Rodinný", "Fantasy"}, sh.Genres)
 	assert.Equal(t, []string{"Tim Burton"}, sh.Directors)
 	assert.Equal(t, 72, sh.Rating)
+	require.NotEmpty(t, sh.Pictures)
+	assert.Contains(t, sh.Pictures[0], "/photos/", "a landscape still comes before the portrait poster")
 	assert.Empty(t, sh.Seasons)
 	assert.True(t, strings.HasPrefix(sh.Description, "Devatenáctiletou Alenku"), sh.Description)
 	assert.Greater(t, len([]rune(sh.Description)), 300)
@@ -98,7 +100,7 @@ func TestClientReadsOnlyFilmPages(t *testing.T) {
 	assert.True(t, allowed("https://www.csfd.cz/film/1479566-ctyrlistek/1479567-serie-1/prehled/"))
 	_, err := c.Season(context.Background(), "https://www.csfd.cz/hledat/?q=pan") // refused before any request is made
 	assert.ErrorIs(t, err, ErrNotPage)
-	assert.Contains(t, c.UserAgent, "katalog", "the client says who it is")
+	assert.Contains(t, c.UserAgent, "videosat", "the client says who it is")
 }
 
 func TestRelativeLinksOfASeasonListBecomeWholeAddresses(t *testing.T) {
@@ -126,4 +128,19 @@ func TestParseTitleOfASeriesWithOneSeasonListsItsEpisodes(t *testing.T) {
 	sr, err := ParseTitle(fixture(t, "serial.html"), "https://www.csfd.cz/film/1479566-ctyrlistek/")
 	require.NoError(t, err)
 	assert.Empty(t, sr.Episodes, "a series with seasons has them listed, not episodes")
+}
+
+func TestPicturesSkipThePlaceholdersOfTheSite(t *testing.T) {
+	logo := `<meta property="og:image" content="https://static.pmgstatic.com/assets/images/c1a/logo-social.png">` +
+		`"image":"//static.pmgstatic.com/assets/images/c1a/empty-image.svg"`
+	assert.Empty(t, pictures(logo), "the logo and the empty image are not pictures of the title")
+
+	poster := `<meta property="og:image" content="https://static.pmgstatic.com/assets/images/c1a/logo-social.png">` +
+		`"image":"https:\/\/image.pmgstatic.com\/cache\/resized\/w420\/files\/images\/film\/posters\/000\/052\/52692_7605e5.jpg"`
+	assert.Equal(t, []string{"https://image.pmgstatic.com/cache/resized/w936/files/images/film/posters/000/052/52692_7605e5.jpg"}, pictures(poster), "the poster in the larger width")
+
+	still := `<meta property="og:image" content="https://image.pmgstatic.com/cache/resized/w936/files/images/film/photos/000/1/1_a.jpg">` + poster
+	got := pictures(still)
+	require.Len(t, got, 2)
+	assert.Contains(t, got[0], "/photos/", "a still before the poster")
 }

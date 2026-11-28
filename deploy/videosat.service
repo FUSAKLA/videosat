@@ -1,0 +1,23 @@
+[Unit]
+Description=Videosat
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=videosat
+EnvironmentFile=/etc/videosat.env
+Environment=GOMEMLIMIT=200MiB
+ExecStart=/usr/local/bin/videosat serve
+Restart=on-failure
+NoNewPrivileges=true
+# the ports 80 and 443 (VIDEOSAT_ADDR, VIDEOSAT_TLS_ADDR) are below 1024: the service may bind them without being root
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ProtectSystem=strict
+ReadWritePaths=/var/lib/videosat
+# for locally stored videos (VIDEOSAT_VIDEO_DIR); the dash lets the service start when the disk is missing:
+# ReadWritePaths=-/mnt/videa
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

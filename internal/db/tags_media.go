@@ -9,7 +9,7 @@ import (
 	"strings"
 	"syscall"
 
-	"katalog/internal/model"
+	"videosat/internal/model"
 )
 
 type TagCount struct {

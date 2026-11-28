@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"katalog/internal/importer/tmdb"
-	"katalog/internal/model"
+	"videosat/internal/importer/tmdb"
+	"videosat/internal/model"
 )
 
 // useTMDBDetails takes from TMDB what the recording site cannot give, for a title that is about to be imported: the sharp
@@ -25,6 +25,9 @@ func (p *Pipeline) useTMDBDetails(j *job, tm tmdb.Result) (notes []string) {
 	if err != nil {
 		p.log.Warnf("details of %q on TMDB: %v", j.w.DisplayName(), err)
 		return nil
+	}
+	if j.title.Country == "" {
+		j.title.Country = tmdb.CountryNames(d.Countries)
 	}
 	if !series && j.title.RuntimeMin == nil && d.Runtime > 0 {
 		n := d.Runtime

@@ -20,8 +20,11 @@
   --badge-text: #14181A;
 }
 * { box-sizing: border-box; }
-html { font-size: 1.25vw; }
-@media (min-aspect-ratio: 16/9) { html { font-size: 2.2222vh; } }
+html { font-size: calc(1.25vw * var(--ui, 1)); }
+@media (min-aspect-ratio: 16/9) { html { font-size: calc(2.2222vh * var(--ui, 1)); } }
+/* the size of the text and the controls (a setting): the tiles keep their size, only what is measured in rem changes */
+html[data-scale="70"] { --ui: 0.7; } html[data-scale="80"] { --ui: 0.8; } html[data-scale="90"] { --ui: 0.9; }
+html[data-scale="110"] { --ui: 1.1; } html[data-scale="120"] { --ui: 1.2; }
 
 body {
   margin: 0; height: 100vh; overflow: hidden;
@@ -52,8 +55,6 @@ span.btn:hover, .tile-play.is-indicator:hover { outline: 0; }
 .btn.icon { width: var(--control); padding: 0; font-size: var(--fs-l); color: var(--text-dim); }
 /* small filter chips; the check mark sits in the padding, so toggling shifts nothing */
 .btn.filter { height: 2rem; padding: 0 1rem 0 1.5rem; font-size: var(--fs-s); font-weight: 600; }
-.btn.filter::before { content: "\2713"; position: absolute; left: 0.5rem; font-size: var(--fs-xs); visibility: hidden; }
-.btn.filter.is-on::before { visibility: visible; }
 .seg { display: flex; padding: 0.25rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); }
 .seg .btn { height: 2rem; padding: 0 1rem; border: 0; font-size: var(--fs-s); font-weight: 600; }
 .seg .btn + .btn { margin-left: 0.25rem; }
@@ -177,6 +178,8 @@ span.btn:hover, .tile-play.is-indicator:hover { outline: 0; }
 
 /* List: single-line items, rows share the available height (nothing gets clipped) */
 .list { flex: 1; min-height: 0; display: grid; overflow: hidden; }
+.cell.off, .li.off { opacity: 0.45; filter: grayscale(1); }
+.cell.off:hover .card, .li.off:hover .li-box { outline: none; }
 .li { position: relative; min-height: 0; padding: 0.25rem 0; }
 .li-box { height: 100%; display: flex; align-items: center; padding: 0 0.5rem; border-radius: var(--radius); background: var(--surface); }
 .li:hover .li-box, .card-link:focus + .li-box { outline: 0.1875rem solid var(--focus); outline-offset: -0.0625rem; }
@@ -212,7 +215,6 @@ footer { flex: none; margin-top: 1rem; }
 .chip small { flex: none; margin-left: 1rem; color: var(--text-dim); font-size: var(--fs-s); }
 .chip.is-on { background: var(--pill-on); border-color: var(--pill-on); color: var(--pill-on-text); font-weight: 700; }
 .chip.is-on small { color: var(--pill-on-text); }
-.chip.is-on .chip-label::before { content: "\2713\00a0"; }
 .chip.is-zero { opacity: 0.4; }
 .pcell:hover .chip, .pcell:focus .chip { outline: 0.1875rem solid var(--focus); outline-offset: 0.0625rem; }
 .pcell.is-zero:hover .chip { outline: 0; }
@@ -370,7 +372,8 @@ button.search-clear { padding: 0; border: 0; background: transparent; font: inhe
 .player:fullscreen.idle { cursor: none; }
 .player:fullscreen.idle .pctl { opacity: 0; pointer-events: none; }
 .ptime { margin-left: auto; color: var(--text-dim); font-variant-numeric: tabular-nums; }
-.saved-tag { display: inline-block; padding: 0.0625rem 0.5rem; border-radius: 999px; border: 1px solid var(--border); color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.4; }
+.saved-tag { display: inline-flex; align-items: center; gap: 0.5rem; margin-left: 0.5rem; color: var(--ok); font-size: var(--fs-s); font-weight: 600; }
+.saved-tag .saved-ico { background: transparent; box-shadow: none; width: 1.25rem; height: 1.25rem; }
 
 /* catalog tile: a clean picture with a thin bar of how far the viewer is, the details in the text under it */
 .card progress.watch { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 0.3125rem; border: 0; appearance: none; -webkit-appearance: none; background: rgba(0, 0, 0, 0.55); }
@@ -382,10 +385,10 @@ button.search-clear { padding: 0; border: 0; background: transparent; font: inhe
 .cap .metarow .src { margin-left: 0; }
 .cap .score { flex: none; font-size: var(--fs-xs); color: var(--text-dim); white-space: nowrap; }
 /* a collection is a pile: two layers behind the picture reach up to the top edge of the other tiles, the picture itself is lower */
-.cell.stack > .card { margin-top: 0.6875rem; }
-.cell.stack::before, .cell.stack::after { content: ""; position: absolute; top: 0; height: 1.5rem; border-radius: var(--radius) var(--radius) 0 0; pointer-events: none; }
-.cell.stack::before { left: 1.25rem; right: 1.25rem; background: color-mix(in srgb, var(--text) 26%, var(--bg)); }
-.cell.stack::after { left: 0.625rem; right: 0.625rem; top: 0.3125rem; background: color-mix(in srgb, var(--text) 40%, var(--bg)); }
+.cell.stack > .card { margin-top: 0.75rem; }
+.cell.stack:not(.has-img)::before, .cell.stack:not(.has-img)::after { content: ""; position: absolute; top: var(--u); height: 1.5rem; border-radius: var(--radius) var(--radius) 0 0; pointer-events: none; }
+.cell.stack:not(.has-img)::before { left: 0.75rem; right: 0.75rem; background: color-mix(in srgb, var(--text) 26%, var(--bg)); }
+.cell.stack:not(.has-img)::after { left: 0.375rem; right: 0.375rem; top: calc(var(--u) + 0.3125rem); background: color-mix(in srgb, var(--text) 40%, var(--bg)); }
 .cell.stack > .card { z-index: 1; }
 
 .cap .meta { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -437,7 +440,8 @@ main.groups { flex: 1; padding: 0 1rem 2rem; overflow: auto; }
 .sgroup { margin: 1.5rem 0; }
 .shead { margin: 0 0 0.75rem; font-size: 1.25rem; }
 .shead .dim { margin-left: 0.5rem; font-size: 0.875rem; font-weight: 400; color: var(--text-dim); }
-.sgrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1.25rem 1rem; }
+.sgrid { display: grid; gap: 1.25rem 1rem; } /* the columns come from the class cols-N */
+@media (max-width: 800px) { .sgrid.sgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .sgrid .cell { position: relative; display: block; min-width: 0; }
 .sgrid .card { position: relative; flex: none; aspect-ratio: 16 / 9; width: 100%; height: auto; }
 .smore { display: inline-block; margin-top: 0.75rem; color: var(--text); }
@@ -450,7 +454,7 @@ main.groups { flex: 1; padding: 0 1rem 2rem; overflow: auto; }
 .card progress.watch { z-index: 2; }
 .cap .meta { white-space: nowrap; display: block; -webkit-line-clamp: unset; }
 /* in the scrolling mode the picture has the height of its ratio: the pile gives back the room its layers take */
-[data-paging="scroll"] .cell.stack > .card { padding-top: calc(var(--tile-ratio) - 0.6875rem); }
+[data-paging="scroll"] .cell.stack > .card { padding-top: calc(var(--tile-ratio) - 0.75rem); }
 
 /* Softer look: the selected state is a quiet warm fill with a thin accent border (not a bright pill); the accent is only for progress and badges */
 .btn.is-on, .chip.is-on, .btn.primary { background: var(--sel-bg); border-color: var(--sel-bd); color: var(--sel-text); }
@@ -462,3 +466,151 @@ main.groups { flex: 1; padding: 0 1rem 2rem; overflow: auto; }
 .seg .btn.is-on { border-color: var(--sel-bd); }
 .pbig:focus-visible { outline-width: 2px; }
 .cell.last .card::after, .li.last .li-box::after { box-shadow: inset 0 0 0 0.125rem var(--accent); }
+
+/* the pile of a collection: the same picture behind the tile, very blurred and darker with every layer further away */
+.layer { position: absolute; top: var(--u); height: 1.75rem; overflow: hidden; border-radius: var(--radius) var(--radius) 0 0; pointer-events: none; box-shadow: inset 0 0.0625rem 0 rgba(255, 255, 255, 0.28); }
+.layer::after { content: ""; position: absolute; inset: 0; background: rgba(255, 255, 255, 0.1); } /* a light veil: the pile is light against the dark page */
+.layer img { position: absolute; left: -1rem; top: -1rem; width: calc(100% + 2rem); height: 12rem; object-fit: cover; object-position: top; filter: blur(0.5rem); }
+.layer.l2 { left: calc(var(--u) + 3%); right: calc(var(--u) + 3%); top: calc(var(--u) + 0.375rem); }
+.layer.l2 img { filter: blur(0.5rem) brightness(1); }
+.layer.l1 { left: calc(var(--u) + 6%); right: calc(var(--u) + 6%); }
+.layer.l1 img { filter: blur(0.5rem) brightness(0.75); }
+
+/* a video stored on the disk: a round icon (green check over a tray), in the tile on the picture and in the list after the name */
+.saved-ico { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 1.625rem; height: 1.625rem; border-radius: 50%; background: rgba(20, 17, 14, 0.82); color: var(--ok); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18); }
+.saved-ico svg { width: 1rem; height: 1rem; }
+.li .saved-ico { width: 1.375rem; height: 1.375rem; margin-right: 0.75rem; background: transparent; box-shadow: none; }
+.li .saved-ico svg { width: 1.125rem; height: 1.125rem; }
+
+/* a cross drawn with the CSS: the projector's browser has no glyph for the ✕ character */
+.xmark, .btn-reset { position: relative; font-size: 0; line-height: 0; }
+.xmark::before, .xmark::after, .btn-reset::before, .btn-reset::after { content: ""; position: absolute; left: 50%; top: 50%; width: 1rem; height: 0.1875rem; margin: -0.09375rem 0 0 -0.5rem; border-radius: 2px; background: currentColor; }
+.xmark::before, .btn-reset::before { transform: rotate(45deg); }
+.xmark::after, .btn-reset::after { transform: rotate(-45deg); }
+.btn-reset { color: var(--text); }
+.btn-reset.is-disabled { opacity: 0.35; }
+
+/* long names: up to two lines instead of one cut off line (the room of two lines is reserved, so the tiles of a row stay even) */
+.cap .name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-overflow: clip; overflow-wrap: anywhere; }
+.cap { min-height: calc(var(--u) + 2.6 * var(--fs-s) + 1.25rem); }
+
+/* filter chips: the text is centered; the room for the check mark is only added to the chip that is on */
+.btn.filter { padding: 0 1rem; }
+
+/* the card of a collection is lifted above its pile (z-index 1), so the link that covers the tile has to be above the card */
+.cell.stack > .card-link { z-index: 2; }
+
+/* smaller filter chips; the cross that cancels the filters is as big as a chip */
+.btn.filter { height: 1.625rem; padding: 0 0.75rem; font-size: var(--fs-xs); }
+.btn.btn-reset { width: 1.625rem; height: 1.625rem; padding: 0; }
+.btn-reset::before, .btn-reset::after { width: 0.625rem; height: 0.125rem; margin: -0.0625rem 0 0 -0.3125rem; }
+.chips-bar { min-height: 1.625rem; }
+.tag-chips { height: 2.375rem; }
+
+/* the panel with the types and every tag (tags-all.js): it takes the place of the row of chips */
+.tags-panel { margin: 0 0 0.75rem; padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.tags-panel[hidden], .chips-bar[hidden] { display: none; }
+.tp-row { display: flex; align-items: flex-start; gap: 1rem; padding: 0.375rem 0; }
+.tp-label { flex: none; width: 4rem; padding-top: 0.3125rem; color: var(--text-dim); font-size: 0.6875rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.tp-chips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; max-height: 40vh; overflow-y: auto; padding: 0.125rem; margin: -0.125rem; }
+.tp-chips > .btn { flex: none; margin: 0; }
+.tp-foot { display: flex; align-items: center; gap: 1rem; margin-top: 0.5rem; padding-top: 0.625rem; border-top: 1px solid var(--border); font-size: var(--fs-xs); color: var(--text-dim); }
+.tp-foot b { color: var(--accent); }
+.tp-info { flex: 1; }
+.tp-cancel { color: var(--text); text-decoration: none; }
+.tp-cancel:hover { text-decoration: underline; }
+.tp-fold { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.25rem 0.5rem; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.tp-fold:hover, .tp-fold:focus-visible { background: var(--surface-2); }
+.tp-fold .ico, .btn.tags-toggle .ico { width: 0.875rem; height: 0.875rem; margin: 0; }
+.btn.tags-toggle { margin-left: auto; }
+
+/* the cross that clears the search sits inside the field on the right (the general .xmark must not take it out of there) */
+.search-clear.xmark { position: absolute; }
+.search-clear.xmark::before, .search-clear.xmark::after { width: 0.75rem; }
+.search-clear.xmark::before { margin-left: -0.375rem; }
+.search-clear.xmark::after { margin-left: -0.375rem; }
+
+/* hover is a fill, not an outline; the outline stays for the focus of the keyboard and the remote control (:focus-visible) */
+a:hover, button:hover { outline: 0; }
+a:focus:not(:focus-visible), button:focus:not(:focus-visible), input:focus:not(:focus-visible) { outline: 0; }
+a:focus-visible, button:focus-visible, input:focus-visible { outline: 0.125rem solid var(--focus); outline-offset: 0.125rem; }
+.btn:not(.is-disabled):not(.is-on):not(.primary):hover { background: var(--surface-2); }
+.btn.is-on:hover, .btn.primary:hover { background: var(--sel-bg); filter: brightness(1.2); }
+.tp-chips > .btn:hover, .tag-chips > .btn:hover { color: var(--text); }
+/* the focus of a button is one border in the colour of the focus and a fill, not a second ring around the first one */
+.btn:focus-visible { outline: 0; border-color: var(--focus); background: var(--surface-2); }
+.btn.is-on:focus-visible { background: var(--sel-bg); }
+/* nothing but the fill on a button, whatever state it is in (the older rules for a, button and input put a ring around it) */
+.btn:hover, .btn:focus, .btn:active { outline: 0; }
+
+/* the page of a series: the facts on the left (the tags and the director in a row, the links and the source in a row), the description and the main button on the right */
+.intro-main { flex: none; max-width: 46%; }
+.intro-side { flex: 1; min-width: 0; margin-left: 3rem; display: flex; flex-direction: column; align-items: flex-start; }
+.intro-side .desc-box { align-self: stretch; }
+.intro .intro-side .desc { margin-left: 0; }
+.intro-side .cont { margin: 0.75rem 0 0; }
+.tags-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.625rem; }
+.tags-line .pill { height: 1.75rem; padding: 0 0.75rem; }
+.tags-line .dir { color: var(--text-dim); font-size: var(--fs-s); }
+.links-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.625rem; }
+.links-row .badge-row { display: contents; }
+.links-row .badge-row .pill + .pill { margin-left: 0; }
+.links-row .src-note { margin-left: 0.5rem; color: var(--text-dim); font-size: var(--fs-s); }
+@media (max-width: 800px) { .intro-main { max-width: none; } .intro-side { margin: 0.75rem 0 0; } }
+
+/* the top row is smaller: the search field, the switch and the buttons are lower and have a smaller text */
+:root { --control: 2.125rem; }
+.btn { font-size: var(--fs-s); padding: 0 1rem; }
+.btn.icon { padding: 0; font-size: var(--fs-m); }
+.search input[type=search] { font-size: var(--fs-s); padding: 0 2.25rem; }
+.search-ico { left: 0.875rem; top: 50%; transform: translateY(-50%); width: 1rem; height: 1rem; }
+.search-clear { top: 50%; transform: translateY(-50%); width: 1.75rem; height: 1.75rem; }
+.seg .btn { height: 1.625rem; padding: 0 0.875rem; font-size: var(--fs-xs); }
+.seg { padding: 0.1875rem; }
+.count { font-size: var(--fs-xs); }
+@media (max-width: 800px) { :root { --control: 2.75rem; } }
+
+/* the player: the title (and the episode) at the top left, which episode of how many at the top right, only in full screen where the page header is not */
+.ptop { display: none; }
+.player:fullscreen .ptop { position: absolute; left: 0; right: 0; top: 0; z-index: 3; display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: calc(var(--u) * 2) calc(var(--u) * 3) calc(var(--u) * 4); background: linear-gradient(rgba(0, 0, 0, 0.7), transparent); color: #fff; transition: opacity .3s; pointer-events: none; }
+.pt-title { display: flex; flex-direction: column; min-width: 0; }
+.pt-title span { font-size: var(--fs-s); color: rgba(255, 255, 255, 0.75); }
+.pt-title b { font-size: var(--fs-m); }
+.pt-count { flex: none; font-size: var(--fs-m); font-weight: 700; }
+.player:fullscreen.idle .ptop { opacity: 0; }
+.pnote { position: absolute; left: 50%; bottom: 8rem; z-index: 4; transform: translateX(-50%); max-width: 80%; padding: 0.625rem 1.25rem; border-radius: var(--radius); background: rgba(0, 0, 0, 0.82); color: #fff; font-size: var(--fs-s); text-align: center; }
+.pnote[hidden] { display: none; }
+
+/* the confirmation dialog (confirm.js) */
+dialog.confirm-dlg { max-width: 28rem; width: calc(100% - 2rem); padding: 1.5rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.5); }
+dialog.confirm-dlg::backdrop { background: rgba(0, 0, 0, 0.6); }
+dialog.confirm-dlg p { margin: 0 0 1.25rem; font-size: var(--fs-m); }
+dialog.confirm-dlg .actions { display: flex; justify-content: flex-end; gap: 0.75rem; margin: 0; }
+
+/* a phone: the head of a series scrolls away with the page (it was fixed and took the room of the episodes), and its details (tags, links,
+   description) are folded behind a button until they are asked for */
+.intro-toggle { display: none; }
+@media (max-width: 800px) {
+  header.head.series-head { position: static; }
+  .chips-bar .group:first-child { flex: 1 1 100%; }
+  .chips-bar .group:last-child:not(:first-child) { margin-left: auto; }
+  .intro-toggle { display: inline-flex; margin-top: 0.5rem; }
+  .intro.collapsed .tags-line, .intro.collapsed .links-row, .intro.collapsed .desc-box { display: none; }
+}
+
+.fuzzy-note { margin: 0.25rem 0 0; color: var(--text-dim); font-size: var(--fs-s); }
+
+/* the number of things that wait for the owner, on the icon of the administration */
+.admin-link { position: relative; }
+.admin-link .badge-n { position: absolute; top: -0.375rem; right: -0.375rem; min-width: 1.25rem; height: 1.25rem; padding: 0 0.3125rem; border-radius: 999px; background: var(--danger); color: var(--bg); font-size: var(--fs-xs); font-weight: 800; line-height: 1.25rem; text-align: center; pointer-events: none; }
+
+/* the mark of a title that was seen: an eye on the picture (top left), or after the name in the list */
+.seen-ico { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 1.625rem; height: 1.625rem; border-radius: 50%; background: rgba(20, 17, 14, 0.82); color: var(--text); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18); }
+.seen-ico svg { width: 1rem; height: 1rem; }
+.card > .seen-ico { position: absolute; left: 0.5rem; top: 0.5rem; z-index: 2; }
+.li .seen-ico { width: 1.375rem; height: 1.375rem; margin-right: 0.75rem; background: transparent; box-shadow: none; color: var(--text-dim); }
+
+/* A series with hundreds of episodes: what is off the screen is not laid out or painted until it gets near (a weak device, such as the
+   Pi's browser, otherwise lays out the whole list at once); "auto" remembers the real size of a cell once it has been seen. */
+[data-paging="scroll"] main.grid .cell, .sgrid .cell { content-visibility: auto; contain-intrinsic-size: auto 14rem; }
+[data-paging="scroll"] main.list .li { content-visibility: auto; contain-intrinsic-size: auto 3rem; }

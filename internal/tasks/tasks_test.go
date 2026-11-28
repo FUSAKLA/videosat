@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -201,9 +203,121 @@ func TestPayloadPauseAttemptsAndProgress(t *testing.T) {
 
 	// the payload survives a restart
 	require.True(t, m.EnqueueWith("k", "3", "Three", spec{Name: "Saved"}))
+	m.Flush() // the list is written a moment after a change, Flush makes it now
 	m2, err := New(path, nil)
 	require.NoError(t, err)
 	got, ok := m2.Get("k:3")
 	require.True(t, ok)
 	assert.JSONEq(t, `{"Name":"Saved"}`, string(got.Payload))
+}
+
+func TestACanceledRequestIsRepeatedByItself(t *testing.T) {
+	m, _ := newManager(t)
+	var mu sync.Mutex
+	calls := 0
+	m.Register("flaky", "Flaky", 1, func(context.Context, Task) Result {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls < 3 {
+			return Result{Err: errors.New("search failed: Get https://x: context canceled")} // only the text is kept
+		}
+		return Result{}
+	})
+	m.Register("always", "Always", 1, func(context.Context, Task) Result { return Result{Err: context.DeadlineExceeded} })
+	m.Enqueue("flaky", "1", "One")
+	m.Enqueue("always", "2", "Two")
+
+	runUntilIdle(t, m)
+	list := m.List()
+	require.Len(t, list, 1, "the flaky task succeeded after two repeats")
+	assert.Equal(t, "always:2", list[0].ID)
+	assert.Equal(t, Failed, list[0].Status, "it gives up after a few repeats")
+	assert.Equal(t, maxAuto, list[0].Auto)
+}
+
+func TestAStoppedQueueDoesNotFailItsTask(t *testing.T) {
+	m, _ := newManager(t)
+	started := make(chan struct{})
+	m.Register("slow", "Slow", 1, func(ctx context.Context, _ Task) Result {
+		close(started)
+		<-ctx.Done()
+		return Result{Err: ctx.Err()}
+	})
+	m.Enqueue("slow", "1", "One")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	<-started
+	cancel()
+	<-done
+	list := m.List()
+	require.Len(t, list, 1)
+	assert.Equal(t, Queued, list[0].Status, "it waits for the next start instead of failing")
+}
+
+func TestAnEmptyOrDamagedListDoesNotStopTheStart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tasks.json")
+	require.NoError(t, os.WriteFile(path, nil, 0o644))
+	m, err := New(path, nil)
+	require.NoError(t, err, "an empty file is an empty list")
+	assert.Empty(t, m.List())
+
+	require.NoError(t, os.WriteFile(path, []byte(`[{"id":"a:1",`), 0o644))
+	m, err = New(path, nil)
+	require.NoError(t, err, "a broken file is put aside")
+	assert.Empty(t, m.List())
+	_, err = os.Stat(path + ".damaged")
+	assert.NoError(t, err)
+}
+
+func TestAHugeBatchIsQueuedAtOnceAndWrittenOnce(t *testing.T) {
+	m, path := newManager(t)
+	m.Register("k", "K", 1, func(context.Context, Task) Result { return Result{} })
+	var items []Item
+	for i := 0; i < 2000; i++ {
+		items = append(items, Item{Kind: "k", Key: strconv.Itoa(i), Label: "T"})
+	}
+	items = append(items, Item{Kind: "nope", Key: "x"}, Item{Kind: "k", Key: "0"}) // an unknown kind and a duplicate
+	start := time.Now()
+	assert.Equal(t, 2000, m.EnqueueAll(items), "only the new ones of a known kind")
+	assert.Less(t, time.Since(start), 2*time.Second, "one lock and one write, not one write per task")
+	m2, err := New(path, nil)
+	require.NoError(t, err)
+	assert.Len(t, m2.List(), 2000, "it is in the file at once")
+}
+
+func TestChangesOfTheListAreWrittenLaterAndTogether(t *testing.T) {
+	m, path := newManager(t)
+	m.Register("k", "K", 1, func(context.Context, Task) Result { return Result{} })
+	for i := 0; i < 50; i++ {
+		m.Enqueue("k", strconv.Itoa(i), "T")
+	}
+	m.Flush()
+	m2, err := New(path, nil)
+	require.NoError(t, err)
+	assert.Len(t, m2.List(), 50)
+}
+
+func TestPrioritizedTasksRunFirst(t *testing.T) {
+	m, _ := newManager(t)
+	var mu sync.Mutex
+	var order []string
+	m.Register("k", "K", 1, func(_ context.Context, tk Task) Result {
+		mu.Lock()
+		order = append(order, tk.Key)
+		mu.Unlock()
+		return Result{}
+	})
+	for _, k := range []string{"a", "b", "c", "d"} {
+		m.Enqueue("k", k, k)
+		time.Sleep(2 * time.Millisecond) // distinct times: the oldest goes first
+	}
+	require.Equal(t, 1, m.Pause([]string{"k:d"}))
+	assert.Equal(t, 2, m.Prioritize([]string{"k:d", "k:c"}), "a paused task is resumed by it")
+	list := m.List()
+	assert.Equal(t, []string{"k:d", "k:c", "k:a", "k:b"}, []string{list[0].ID, list[1].ID, list[2].ID, list[3].ID}, "the list shows the order of the run")
+	runUntilIdle(t, m)
+	assert.Equal(t, []string{"d", "c", "a", "b"}, order)
 }

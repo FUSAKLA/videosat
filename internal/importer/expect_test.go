@@ -2,13 +2,16 @@ package importer
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
-	"katalog/internal/importer/prehraj"
-	"katalog/internal/importer/titles"
-	"katalog/internal/model"
+	"videosat/internal/importer/prehraj"
+	"videosat/internal/importer/titles"
+	"videosat/internal/model"
 )
 
 func haveSet(season int, numbers ...int) map[int]map[int]bool {
@@ -71,7 +74,7 @@ func TestExpectNotesSayHowCompleteTheImportIs(t *testing.T) {
 		title: titles.Title{Seasons: []titles.Season{{Number: 1, Episodes: []titles.Episode{ep(1), ep(2)}}}}}
 	assert.Equal(t, []string{"found 2 of 4 expected episodes (missing 1x3-4)"}, expectNotes(j))
 	j.title.Seasons[0].Episodes = []titles.Episode{ep(1), ep(2), ep(3), ep(4)}
-	assert.Equal(t, []string{"all 4 expected episodes found"}, expectNotes(j))
+	assert.Nil(t, expectNotes(j), "a complete series has no note")
 	assert.Nil(t, expectNotes(job{w: Wanted{Want: prehraj.Want{Name: "Y", Kind: "series"}}}), "nothing expected")
 }
 
@@ -100,4 +103,42 @@ func TestLookupFindsATitleByItsLinkWhenTheNameDiffers(t *testing.T) {
 	got, ok = v.Lookup(Wanted{Want: prehraj.Want{Name: "Timmy Time", Kind: "series"}})
 	assert.True(t, ok, "by the name as before")
 	assert.Equal(t, int64(1), got.ID)
+}
+
+func TestHaveOfCountsEpisodeRanges(t *testing.T) {
+	name := "Díly 18–20"
+	tt := model.Title{Seasons: []model.Season{{Number: 1, Episodes: []model.Episode{{Number: 18, Name: &name}}}}}
+	h := haveOf(tt)
+	if !h[1][19] || !h[1][20] || h[1][21] {
+		t.Errorf("have = %v", h[1])
+	}
+}
+
+func TestAcceptedFromDetail(t *testing.T) {
+	detail := "imported, check: díly nemají čísla v názvech, pořadí je podle abecedy; chybí díly: 1x08, 2x1; episode 1x14 is numbered above the 13 episodes TMDB has in the season; found 12 of 14 expected episodes (missing 1x8, 2x1)"
+	got := acceptedFromDetail(detail)
+	assert.ElementsMatch(t, []string{"1x08", "2x01", "1x14", "unnumbered"}, got)
+	assert.Empty(t, acceptedFromDetail("all 9 expected episodes found"))
+}
+
+func TestAcceptedStoreSurvivesRestartAndMerges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accepted.json")
+	a := loadAccepted(path)
+	require.NoError(t, a.Add("series:cipisek", []string{"1x08"}))
+	require.NoError(t, a.Add("series:cipisek", []string{"1x08", "1x09"}))
+	assert.Equal(t, []string{"1x08", "1x09"}, loadAccepted(path).Of("series:cipisek"))
+	assert.Empty(t, loadAccepted(path).Of("series:other"))
+}
+
+func TestIgnoredGapIsNotReportedAgain(t *testing.T) {
+	ep := func(n int) titles.Episode { return titles.Episode{Number: n, Name: "x", URL: fmt.Sprint("u", n)} }
+	mk := func(accepted ...string) job {
+		w := Wanted{}
+		w.Expect = []int{3}
+		w.Accepted = accepted
+		return job{w: w, title: titles.Title{Seasons: []titles.Season{{Number: 1, Episodes: []titles.Episode{ep(1), ep(3)}}}}}
+	}
+	assert.Equal(t, []string{"found 2 of 3 expected episodes (missing 1x2)"}, expectNotes(mk()))
+	assert.Nil(t, expectNotes(mk("1x02")), "an accepted gap counts as present")
+	assert.Contains(t, expectNotes(mk("1x09"))[0], "missing 1x2", "an accepted episode that is not the gap changes nothing")
 }

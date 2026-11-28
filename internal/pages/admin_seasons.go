@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"katalog/internal/db"
-	"katalog/internal/model"
+	"videosat/internal/db"
+	"videosat/internal/model"
 )
 
 func redirectErr(w http.ResponseWriter, r *http.Request, to, msg string) {

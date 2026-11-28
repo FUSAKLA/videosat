@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"katalog/internal/importer/titles"
+	"videosat/internal/importer/titles"
 )
 
 const (
@@ -104,7 +104,7 @@ func LoadIndex(o Options) (*Index, error) {
 	}
 	ts := GroupFilms(films, overrides, o.MinSeries)
 	for i := range ts {
-		ts[i].Tags = uniqueStrings(append([]string{"dafilms"}, ts[i].Tags...))
+		ts[i].Tags = uniqueStrings(ts[i].Tags) // no marker tag of its own: where a title comes from is `source`, not a label
 	}
 	return &Index{Films: films, Titles: ts, fetch: f}, nil
 }

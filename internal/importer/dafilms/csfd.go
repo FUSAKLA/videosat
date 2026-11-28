@@ -1,10 +1,10 @@
 package dafilms
 
 import (
-	"katalog/internal/importer/titles"
 	"regexp"
 	"strconv"
 	"strings"
+	"videosat/internal/importer/titles"
 )
 
 const (

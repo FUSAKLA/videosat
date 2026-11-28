@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"katalog/internal/importer/titles"
-	"katalog/internal/model"
+	"videosat/internal/importer/titles"
+	"videosat/internal/model"
 )
 
 // fillFromCSFD completes the titles that are linked to their page on ČSFD with what the page says: the description, the year,
@@ -20,7 +20,7 @@ func (s *Service) fillFromCSFD(ctx context.Context, scope []model.Title) int {
 		if t.Type != model.TypeFilm && t.Type != model.TypeSeries || t.CsfdURL == nil || !csfdLink(*t.CsfdURL) || s.p.csfd == nil {
 			continue
 		}
-		if hasText(t.Description) && t.Year != nil && hasText(t.Director) && t.CsfdPercent != nil {
+		if hasText(t.Description) && t.Year != nil && hasText(t.Director) && hasText(t.Country) && t.CsfdPercent != nil {
 			continue // nothing to add, the page is not read
 		}
 		show, err := s.p.csfd.Title(ctx, *t.CsfdURL)
@@ -28,7 +28,7 @@ func (s *Service) fillFromCSFD(ctx context.Context, scope []model.Title) int {
 			s.log.Warnf("metadata of %q from ČSFD: %v", t.Name, err)
 			continue
 		}
-		found := titles.Title{Description: show.Description, Director: strings.Join(show.Directors, ", "), CsfdURL: show.URL}
+		found := titles.Title{Description: show.Description, Director: strings.Join(show.Directors, ", "), Country: show.Country, CsfdURL: show.URL}
 		if show.Year != 0 {
 			found.Year = &show.Year
 		}

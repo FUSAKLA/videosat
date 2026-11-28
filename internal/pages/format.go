@@ -33,6 +33,14 @@ func runtimeLabel(min *int) string {
 	return fmt.Sprintf("%d min", *min)
 }
 
+// resolutionLabel is the resolution of a recording as people say it ("720p"), empty when it is not known.
+func resolutionLabel(height *int) string {
+	if height == nil || *height <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%dp", *height)
+}
+
 func typeLabel(t string) string {
 	switch t {
 	case "film":
@@ -72,10 +80,7 @@ func langChip(code *string, dubbed bool) string {
 	if *code == "cs" {
 		short = "CZ"
 	}
-	if dubbed {
-		short += " dabing"
-	}
-	return short
+	return short // whether it is dubbed is not said: the language is enough
 }
 
 func ageLabel(age *int) string {

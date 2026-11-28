@@ -5,21 +5,22 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"fmt"
 	"html/template"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 
-	"katalog/internal/auth"
-	"katalog/internal/catalog"
-	"katalog/internal/config"
-	"katalog/internal/db"
-	"katalog/internal/importer"
-	"katalog/internal/media"
-	"katalog/internal/playback"
-	"katalog/internal/settings"
-	"katalog/internal/videodl"
+	"videosat/internal/auth"
+	"videosat/internal/catalog"
+	"videosat/internal/config"
+	"videosat/internal/db"
+	"videosat/internal/importer"
+	"videosat/internal/media"
+	"videosat/internal/playback"
+	"videosat/internal/settings"
+	"videosat/internal/videodl"
 )
 
 //go:embed templates/*.html
@@ -27,13 +28,12 @@ var templateFS embed.FS
 
 // Tunable values of the catalog UI (formerly web/js/config.js). They must match the cols-N / rows-N classes in catalog.css.
 const (
-	GridCols         = 7 // tile columns (classes cols-1…cols-6)
 	GridRows         = 3 // tile rows (classes rows-1…rows-6)
 	PickerCols       = 4 // columns in the tag and language picker
 	PickerRows       = 6
 	PickerPerPage    = PickerCols * PickerRows
 	ListRows         = 9 // rows in the "list" view of the catalog
-	EpisodeCols      = 7 // episode tiles of a series
+	EpisodeColsLess  = 2 // the episode tiles of a series are this many columns fewer than the tiles of the catalog (bigger, 16:9)
 	EpisodeRows      = 2 // episode tiles have a 16:9 ratio (class wide), so two rows fit
 	EpisodeListRows  = 6 // episode rows in the "list" view
 	SeasonsPerRow    = 4
@@ -51,6 +51,10 @@ type Deps struct {
 	Reload  func(context.Context) error
 	Version string
 	Log     *slog.Logger
+	// CertFile is the self-signed certificate of the server (empty without one): the administration offers it for download, so a device can trust it.
+	CertFile string
+	// HTTPS tells that the server speaks https now (turning it on needs a restart, a new certificate does not).
+	HTTPS bool
 	// Importer fills the catalog from the wanted list (nil: the feature is off).
 	Importer *importer.Service
 	// Videos stores videos locally (nil: the feature is off).
@@ -88,6 +92,8 @@ type Videos interface {
 type Pages struct {
 	Deps
 	tmpl map[string]*template.Template
+	// imports holds the files of the catalog import between the upload and the confirmation.
+	imports exchangeStore
 }
 
 // videosStored reports whether stored videos can be played; videosOn whether the downloading is on (the administration offers it).
@@ -148,6 +154,8 @@ func (p *Pages) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /watch", p.watchPage)
 	mux.HandleFunc("POST /position", p.positionPage)
 	mux.HandleFunc("POST /pin", p.pinPage)
+	mux.HandleFunc("POST /reset-progress", p.resetProgressPage)
+	mux.HandleFunc("POST /seen", p.seenPage)
 	mux.HandleFunc("GET /bg.css", p.backgroundCSS)
 	p.mountAdmin(mux)
 }
@@ -242,9 +250,26 @@ type common struct {
 	Title      string
 	Theme      string
 	Paging     string // pages | scroll
+	TileCols   int    // tiles in a row of the catalog
+	UIScale    int    // size of the text and the controls in percent (100 = normal)
+	CollApart  bool   // the titles of a collection are listed on their own as well
 	Background bool
 	Scripts    []string // small scripts of the page (progressive enhancement)
+	// AdminBadge is how many things wait for the owner (to check or failed), shown on the icon of the administration; 0 = nothing.
+	AdminBadge      int
+	AdminBadgeTitle string
 }
+
+// episodeCols is how many episode tiles a row has: two fewer than the catalog (at least three).
+// importer is the importer when it is switched on (nil otherwise: the pages then behave as without it).
+func (p *Pages) importer() *importer.Service {
+	if p.Importer == nil || !p.Importer.Enabled() {
+		return nil
+	}
+	return p.Importer
+}
+
+func (c common) episodeCols() int { return max(c.TileCols-EpisodeColsLess, 3) }
 
 func (c *common) addScript(src string) {
 	for _, s := range c.Scripts {
@@ -257,7 +282,22 @@ func (c *common) addScript(src string) {
 
 func (p *Pages) common(title string) common {
 	s := p.Catalog.Settings()
-	return common{Title: title, Theme: s.Theme, Paging: s.Paging, Background: s.Background != nil}
+	c := common{Title: title, Theme: s.Theme, Paging: s.Paging, TileCols: max(s.TileCols, 1), UIScale: s.UIScale, CollApart: s.CollApart, Background: s.Background != nil}
+	c.AdminBadge, c.AdminBadgeTitle = p.attention()
+	return c
+}
+
+// attention is the number of things that wait for the owner in the queue (to check and failed) and what it says as a hint; 0 without the importer.
+func (p *Pages) attention() (int, string) {
+	imp := p.importer()
+	if imp == nil {
+		return 0, ""
+	}
+	review, failed := imp.Attention()
+	if review+failed == 0 {
+		return 0, ""
+	}
+	return review + failed, fmt.Sprintf("ke kontrole: %d, selhalo: %d", review, failed)
 }
 
 func encodeQuery(v url.Values) string { return v.Encode() }

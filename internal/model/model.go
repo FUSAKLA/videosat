@@ -21,9 +21,13 @@ type Episode struct {
 	Name        *string
 	URL         string
 	RuntimeMin  *int
+	Resolution  *int // the height of the picture of the recording in pixels (720, 1080…), nil = not known
 	PosterFile  *string
 	PreviewFile *string
 }
+
+// Missing tells that the episode is only known by its name: there is no recording to play yet (an empty URL).
+func (e Episode) Missing() bool { return e.URL == "" }
 
 type Season struct {
 	ID       int64
@@ -46,13 +50,17 @@ type Title struct {
 	URL           *string
 	Source        string
 	RuntimeMin    *int
+	Resolution    *int // the height of the picture of the recording of a film in pixels, nil = not known (episodes have their own)
 	CsfdPercent   *int
 	CsfdURL       *string
 	PosterFile    *string
 	PreviewFile   *string
 	Director      *string  // directors separated by commas; the first one makes the automatic collection
+	Country       *string  // the country of origin as a name ("Česko", "USA"); several separated by commas
 	Collections   []string // names of the groups the title belongs to (each is one tile in the catalog)
 	Pinned        bool     // shown first in the catalog
+	Seen          bool     // seen already: watched to the end, or marked by hand (apart from the progress of a started one)
+	Locked        bool     // the import leaves the title alone (no episodes added or renamed, no reimport, not deleted with a discarded import); the updates of images and metadata go on
 	LastEpisodeID *int64   // the episode of a series played last (set by playing, not by editing)
 	PlayCount     int      // how many times the title was played (set by playing, not by editing)
 	TmdbID        *int     // the title on TMDB and its score in percent: set by the importer's lookup, not by editing
@@ -85,13 +93,16 @@ type TitleInput struct {
 	SubtitleLangs []string      `json:"subtitle_langs"`
 	URL           *string       `json:"url"`
 	RuntimeMin    *int          `json:"runtime_min"`
+	Resolution    *int          `json:"resolution"`
 	CsfdPercent   *int          `json:"csfd_percent"`
 	CsfdURL       *string       `json:"csfd_url"`
 	PosterFile    *string       `json:"poster_file"`
 	PreviewFile   *string       `json:"preview_file"`
 	Director      *string       `json:"director"`
+	Country       *string       `json:"country"`
 	Collections   []string      `json:"collections"`
 	Pinned        bool          `json:"pinned"`
+	Locked        bool          `json:"locked"`
 	Tags          []string      `json:"tags"`
 	Seasons       []SeasonInput `json:"seasons,omitempty"`
 }
@@ -107,6 +118,7 @@ type EpisodeInput struct {
 	Name        *string `json:"name"`
 	URL         string  `json:"url"`
 	RuntimeMin  *int    `json:"runtime_min"`
+	Resolution  *int    `json:"resolution"`
 	PosterFile  *string `json:"poster_file"`
 	PreviewFile *string `json:"preview_file"`
 }
@@ -117,14 +129,14 @@ func (t *Title) Input() TitleInput {
 		Type: t.Type, Name: t.Name, OriginalName: cp(t.OriginalName), Description: cp(t.Description),
 		Year: cp(t.Year), AgeMin: cp(t.AgeMin), AudioLang: cp(t.AudioLang), IsDubbed: t.IsDubbed,
 		SubtitleLangs: append([]string(nil), t.SubtitleLangs...), URL: cp(t.URL),
-		RuntimeMin: cp(t.RuntimeMin), CsfdPercent: cp(t.CsfdPercent), CsfdURL: cp(t.CsfdURL),
-		PosterFile: cp(t.PosterFile), PreviewFile: cp(t.PreviewFile), Director: cp(t.Director), Collections: append([]string(nil), t.Collections...), Pinned: t.Pinned, Tags: append([]string(nil), t.Tags...),
+		RuntimeMin: cp(t.RuntimeMin), Resolution: cp(t.Resolution), CsfdPercent: cp(t.CsfdPercent), CsfdURL: cp(t.CsfdURL),
+		PosterFile: cp(t.PosterFile), PreviewFile: cp(t.PreviewFile), Director: cp(t.Director), Country: cp(t.Country), Collections: append([]string(nil), t.Collections...), Pinned: t.Pinned, Locked: t.Locked, Tags: append([]string(nil), t.Tags...),
 	}
 }
 
 func (e *Episode) Input() EpisodeInput {
 	n := e.Number
-	return EpisodeInput{Number: &n, Name: cp(e.Name), URL: e.URL, RuntimeMin: cp(e.RuntimeMin), PosterFile: cp(e.PosterFile), PreviewFile: cp(e.PreviewFile)}
+	return EpisodeInput{Number: &n, Name: cp(e.Name), URL: e.URL, RuntimeMin: cp(e.RuntimeMin), Resolution: cp(e.Resolution), PosterFile: cp(e.PosterFile), PreviewFile: cp(e.PreviewFile)}
 }
 
 func (s *Season) Input() SeasonInput {

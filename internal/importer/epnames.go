@@ -5,9 +5,9 @@ import (
 	"errors"
 	"strings"
 
-	"katalog/internal/importer/prehraj"
-	"katalog/internal/importer/tmdb"
-	"katalog/internal/model"
+	"videosat/internal/importer/prehraj"
+	"videosat/internal/importer/tmdb"
+	"videosat/internal/model"
 )
 
 // EpisodeNamer is implemented by a sink that can rename an episode of the catalog.
@@ -33,7 +33,9 @@ func episodeNeedsName(name *string, shared map[string]int) bool {
 
 type nameCandidate struct {
 	id                 int64
-	season, number     int // where the episode is on the sites: from the code in its link or name, else as it is in the catalog
+	current, clean     string // a real name with junk words before it ("06 1988 FHD Sebevědomí a Mindrák") and the name without them
+	english            bool   // the real name is the English name of the episode on TMDB, and the title is Czech: a Czech name replaces it
+	season, number     int    // where the episode is on the sites: from the code in its link or name, else as it is in the catalog
 	runtime            int
 	catalogS, catalogN int
 }
@@ -51,7 +53,7 @@ func (s *Service) fillEpisodeNames(ctx context.Context, scope []model.Title) int
 		if ctx.Err() != nil {
 			break
 		}
-		if t.Type != model.TypeSeries {
+		if t.Type != model.TypeSeries || t.Locked { // the lock keeps the episodes the owner put together, their names too
 			continue
 		}
 		total += s.fillNamesOf(ctx, namer, t)
@@ -77,12 +79,9 @@ func (s *Service) fillNamesOf(ctx context.Context, namer EpisodeNamer, t model.T
 			}
 		}
 	}
-	var need []nameCandidate
+	var need, named []nameCandidate // named: the episodes with a real name, which may be the English one
 	for _, se := range full.Seasons {
 		for _, e := range se.Episodes {
-			if !episodeNeedsName(e.Name, shared) {
-				continue
-			}
 			c := nameCandidate{id: e.ID, season: se.Number, number: e.Number, catalogS: se.Number, catalogN: e.Number}
 			if e.RuntimeMin != nil {
 				c.runtime = *e.RuntimeMin
@@ -90,8 +89,19 @@ func (s *Service) fillNamesOf(ctx context.Context, namer EpisodeNamer, t model.T
 			if sn, en, ok := prehraj.EpisodeCode(e.URL); ok {
 				c.season, c.number = sn, en
 			}
+			if !episodeNeedsName(e.Name, shared) {
+				c.current, c.clean = *e.Name, prehraj.StripJunk(*e.Name)
+				if c.clean == c.current {
+					named = append(named, c)
+					continue
+				}
+			}
 			need = append(need, c)
 		}
+	}
+	if czechTitle(full) {
+		named = append(named, need...)
+		need = s.markEnglish(ctx, full, named, need)
 	}
 	if len(need) == 0 {
 		return 0
@@ -102,6 +112,15 @@ func (s *Service) fillNamesOf(ctx context.Context, namer EpisodeNamer, t model.T
 	renamed := 0
 	for _, c := range need {
 		name := names[int(c.id)]
+		switch {
+		case c.english && name != "" && prehraj.Fold(name) != prehraj.Fold(c.clean):
+			// the English name told the number is right: the Czech name of the episode replaces it
+		case c.clean != "" && (name == "" || c.english || !strings.Contains(prehraj.Fold(c.current), prehraj.Fold(name))):
+			name = c.clean // the name of a database is taken only when the episode has it already: the numbering may differ
+		}
+		if name == c.current {
+			continue
+		}
 		if name == "" {
 			continue
 		}
@@ -115,6 +134,67 @@ func (s *Service) fillNamesOf(ctx context.Context, namer EpisodeNamer, t model.T
 		s.log.Infof("episode names of %q: %d of %d filled in", t.Name, renamed, len(need))
 	}
 	return renamed
+}
+
+// czechTitle tells whether the audio of the title is Czech (or not given, which is Czech in this catalog).
+func czechTitle(t model.Title) bool {
+	return t.AudioLang == nil || *t.AudioLang == "" || *t.AudioLang == "cs"
+}
+
+// markEnglish finds among the episodes with a real name the ones named by the English name TMDB gives their episode ("Timeslides" of
+// Červený trpaslík 3x05) and adds them to need, marked, so a Czech name replaces it. The match of the name also tells that the number
+// of the episode is the one of TMDB. Nothing is marked without TMDB.
+func (s *Service) markEnglish(ctx context.Context, t model.Title, named, need []nameCandidate) []nameCandidate {
+	client := s.p.tmdb.Load()
+	if client == nil || len(named) == 0 {
+		return need
+	}
+	id := s.tmdbIDOf(ctx, client, t)
+	if id == 0 {
+		return need
+	}
+	inNeed := map[int64]int{}
+	for i, c := range need {
+		inNeed[c.id] = i
+	}
+	bySeason := map[int]map[int]tmdb.EpisodeInfo{}
+	for _, c := range named {
+		eps, done := bySeason[c.season]
+		if !done {
+			eps, _ = client.SeasonEpisodesEnglish(ctx, id, c.season)
+			bySeason[c.season] = eps
+		}
+		en, ok := eps[c.number]
+		if !ok || prehraj.Fold(en.Name) != prehraj.Fold(c.clean) {
+			continue
+		}
+		c.english = true
+		if i, ok := inNeed[c.id]; ok {
+			need[i].english = true
+		} else {
+			need = append(need, c)
+		}
+	}
+	return need
+}
+
+// tmdbIDOf is the id of the series on TMDB: the one the title has, or the one its names find (0 when none or more).
+func (s *Service) tmdbIDOf(ctx context.Context, client *tmdb.Client, t model.Title) int {
+	if t.TmdbID != nil {
+		return *t.TmdbID
+	}
+	year := 0
+	if t.Year != nil {
+		year = *t.Year
+	}
+	found, err := client.MatchID(ctx, tmdb.Query{Series: true, Names: searchNamesOf(t), Year: year}) // not Find: a series without a description is fine here
+	if err != nil {
+		if !errors.Is(err, tmdb.ErrNoMatch) && !errors.Is(err, tmdb.ErrAmbiguous) {
+			s.log.Warnf("episode names of %q on TMDB: %v", t.Name, err)
+		}
+		return 0
+	}
+	return found
 }
 
 // namesFromCSFD reads the pages of the seasons on ČSFD for the title that is linked to it.
@@ -170,23 +250,9 @@ func (s *Service) namesFromTMDB(ctx context.Context, t model.Title, need []nameC
 	if client == nil {
 		return
 	}
-	id := 0
-	if t.TmdbID != nil {
-		id = *t.TmdbID
-	} else {
-		queryNames := searchNamesOf(t)
-		year := 0
-		if t.Year != nil {
-			year = *t.Year
-		}
-		found, err := client.MatchID(ctx, tmdb.Query{Series: true, Names: queryNames, Year: year}) // not Find: a series without a description is fine here
-		if err != nil {
-			if !errors.Is(err, tmdb.ErrNoMatch) && !errors.Is(err, tmdb.ErrAmbiguous) {
-				s.log.Warnf("episode names of %q on TMDB: %v", t.Name, err)
-			}
-			return
-		}
-		id = found
+	id := s.tmdbIDOf(ctx, client, t)
+	if id == 0 {
+		return
 	}
 	bySeason := map[int]map[int]tmdb.EpisodeInfo{}
 	season := func(n int) map[int]tmdb.EpisodeInfo {

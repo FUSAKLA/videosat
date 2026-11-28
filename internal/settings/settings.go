@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"katalog/internal/config"
+	"videosat/internal/config"
 )
 
 // Store is the part of the database the settings need.

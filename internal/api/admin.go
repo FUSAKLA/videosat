@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"katalog/internal/auth"
+	"videosat/internal/auth"
 )
 
 //go:embed openapi.yaml
@@ -28,7 +28,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	id, err := s.auth.Login(auth.ClientIP(r), body.PIN)
 	switch err {
 	case nil:
-		http.SetCookie(w, s.auth.Cookie(id))
+		http.SetCookie(w, auth.Secure(s.auth.Cookie(id), r))
 		w.WriteHeader(http.StatusNoContent)
 	case auth.ErrRateLimited:
 		writeErrorf(w, http.StatusTooManyRequests, "rate_limited", "Příliš mnoho pokusů, zkus to později.")
@@ -41,7 +41,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	s.auth.Logout(s.auth.SessionOf(r))
-	http.SetCookie(w, auth.ClearCookie())
+	http.SetCookie(w, auth.Secure(auth.ClearCookie(), r))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -63,7 +63,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) backup(w http.ResponseWriter, r *http.Request) {
-	dir, err := os.MkdirTemp("", "katalog-backup-")
+	dir, err := os.MkdirTemp("", "videosat-backup-")
 	if err != nil {
 		s.fail(w, r, err)
 		return

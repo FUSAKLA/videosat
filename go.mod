@@ -1,4 +1,4 @@
-module katalog
+module videosat
 
 go 1.27.2
 

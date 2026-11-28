@@ -24,7 +24,7 @@ func run() error {
 	if len(os.Args) > 1 {
 		dir = os.Args[1]
 	}
-	dir, err := os.MkdirTemp(dir, "katalog-spike-")
+	dir, err := os.MkdirTemp(dir, "videosat-spike-")
 	if err != nil {
 		return err
 	}

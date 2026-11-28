@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	CookieName     = "katalog_session"
-	CSRFHeader     = "X-Katalog"
+	CookieName     = "videosat_session"
+	CSRFHeader     = "X-Videosat"
 	SessionTTL     = 30 * 24 * time.Hour // the defaults, see Configure
 	maxFailures    = 5
 	failuresWindow = 15 * time.Minute
@@ -43,7 +43,7 @@ type Auth struct {
 	pin, token string
 	// pinHash and tokenHash replace the PIN and the token from the environment once they are changed in the administration
 	pinHash, tokenHash string
-	envPINHash         string // the hash given in KATALOG_ADMIN_PIN
+	envPINHash         string // the hash given in VIDEOSAT_ADMIN_PIN
 	open               bool   // the administration needs no login (set in the administration, never through the API)
 	apiOpen            bool   // the API needs no token
 	maxFailures        int
@@ -63,7 +63,7 @@ func New(pin, token string) *Auth {
 		panic(err) // we cannot run safely without random data
 	}
 	a := &Auth{maxFailures: maxFailures, window: failuresWindow, ttl: SessionTTL, pin: pin, token: token, csrfKey: key, now: time.Now, sessions: map[string]time.Time{}, failures: map[string][]time.Time{}}
-	if IsPINHash(pin) { // KATALOG_ADMIN_PIN may hold the hash from `katalog hash-pin` instead of the PIN itself
+	if IsPINHash(pin) { // VIDEOSAT_ADMIN_PIN may hold the hash from `videosat hash-pin` instead of the PIN itself
 		a.pin, a.envPINHash = "", pin
 	}
 	return a
@@ -393,4 +393,12 @@ func (a *Auth) APIOpen() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.apiOpen
+}
+
+// Secure marks the cookie "only over https" when the request came over https (a cookie that is secure is not sent over plain http).
+func Secure(c *http.Cookie, r *http.Request) *http.Cookie {
+	if r != nil && r.TLS != nil {
+		c.Secure = true
+	}
+	return c
 }

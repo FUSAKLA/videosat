@@ -5,8 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
-	"katalog/internal/model"
+	"videosat/internal/model"
 )
 
 func nextNumber(ctx context.Context, q execer, query string, id int64) (int, error) {
@@ -75,8 +76,8 @@ func insertSeason(ctx context.Context, tx *sql.Tx, titleID int64, si model.Seaso
 		} else if err := fe.Err(); err != nil {
 			return 0, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO episodes(season_id, number, name, url, runtime_min, poster_file, preview_file) VALUES (?,?,?,?,?,?,?)`,
-			sid, n, nstr(ei.Name), ei.URL, nint(ei.RuntimeMin), nstr(ei.PosterFile), nstr(ei.PreviewFile)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO episodes(season_id, number, name, url, runtime_min, resolution, poster_file, preview_file) VALUES (?,?,?,?,?,?,?,?)`,
+			sid, n, nstr(ei.Name), storedURL(ei.URL, sid, n), nint(ei.RuntimeMin), nint(ei.Resolution), nstr(ei.PosterFile), nstr(ei.PreviewFile)); err != nil {
 			return 0, fmt.Errorf("epizoda %d: %w", i, err)
 		}
 	}
@@ -101,8 +102,10 @@ func (s *Store) AddSeason(ctx context.Context, titleID int64, si model.SeasonInp
 			return model.FieldErrors{"type": "řady lze přidávat jen k seriálu"}
 		}
 		var err error
-		sid, err = insertSeason(ctx, tx, titleID, si)
-		return err
+		if sid, err = insertSeason(ctx, tx, titleID, si); err != nil {
+			return err
+		}
+		return syncDownloads(ctx, tx, titleID)
 	})
 	return sid, err
 }
@@ -173,12 +176,11 @@ func (s *Store) AddEpisodes(ctx context.Context, seasonID int64, eps []model.Epi
 	res := &BulkResult{Created: []model.Episode{}, Skipped: []Conflict{}}
 	bulk := &BulkError{Conflicts: []Conflict{}, Errors: []RowError{}}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM seasons WHERE id = ?`, seasonID).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
+		var titleID int64
+		if err := tx.QueryRowContext(ctx, `SELECT title_id FROM seasons WHERE id = ?`, seasonID).Scan(&titleID); errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
+		} else if err != nil {
+			return err
 		}
 		var max sql.NullInt64
 		if err := tx.QueryRowContext(ctx, `SELECT MAX(number) FROM episodes WHERE season_id = ?`, seasonID).Scan(&max); err != nil {
@@ -237,8 +239,8 @@ func (s *Store) AddEpisodes(ctx context.Context, seasonID int64, eps []model.Epi
 			if number >= next {
 				next = number + 1
 			}
-			r, err := tx.ExecContext(ctx, `INSERT INTO episodes(season_id, number, name, url, runtime_min, poster_file, preview_file) VALUES (?,?,?,?,?,?,?)`,
-				seasonID, number, nstr(ei.Name), ei.URL, nint(ei.RuntimeMin), nstr(ei.PosterFile), nstr(ei.PreviewFile))
+			r, err := tx.ExecContext(ctx, `INSERT INTO episodes(season_id, number, name, url, runtime_min, resolution, poster_file, preview_file) VALUES (?,?,?,?,?,?,?,?)`,
+				seasonID, number, nstr(ei.Name), storedURL(ei.URL, seasonID, number), nint(ei.RuntimeMin), nint(ei.Resolution), nstr(ei.PosterFile), nstr(ei.PreviewFile))
 			if err != nil {
 				return err
 			}
@@ -251,7 +253,7 @@ func (s *Store) AddEpisodes(ctx context.Context, seasonID int64, eps []model.Epi
 		if len(bulk.Errors) > 0 || (len(bulk.Conflicts) > 0 && !skipDuplicates) {
 			return bulk
 		}
-		return nil
+		return syncDownloads(ctx, tx, titleID)
 	})
 	if errors.Is(err, errDryRun) {
 		res.Conflicts, res.Errors = bulk.Conflicts, bulk.Errors
@@ -264,18 +266,23 @@ func (s *Store) AddEpisodes(ctx context.Context, seasonID int64, eps []model.Epi
 }
 
 func (s *Store) GetEpisode(ctx context.Context, id int64) (*model.Episode, error) {
+	return getEpisode(ctx, s.db, id)
+}
+
+func getEpisode(ctx context.Context, q execer, id int64) (*model.Episode, error) {
 	var ep model.Episode
 	var name, poster, preview sql.NullString
-	var runtime sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT id, number, name, url, runtime_min, poster_file, preview_file FROM episodes WHERE id = ?`, id).
-		Scan(&ep.ID, &ep.Number, &name, &ep.URL, &runtime, &poster, &preview)
+	var runtime, resolution sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT id, number, name, url, runtime_min, resolution, poster_file, preview_file FROM episodes WHERE id = ?`, id).
+		Scan(&ep.ID, &ep.Number, &name, &ep.URL, &runtime, &resolution, &poster, &preview)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	ep.Name, ep.RuntimeMin = fromStr(name), fromInt(runtime)
+	ep.URL = episodeURL(ep.URL)
+	ep.Name, ep.RuntimeMin, ep.Resolution = fromStr(name), fromInt(runtime), fromInt(resolution)
 	ep.PosterFile, ep.PreviewFile = fromStr(poster), fromStr(preview)
 	return &ep, nil
 }
@@ -283,6 +290,26 @@ func (s *Store) GetEpisode(ctx context.Context, id int64) (*model.Episode, error
 // UpdateEpisode stores the full (merged) episode input. An occupied number is swapped
 // (for the ↑ ↓ buttons in the administration).
 func (s *Store) UpdateEpisode(ctx context.Context, id int64, ei model.EpisodeInput) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error { return updateEpisode(ctx, tx, id, ei) })
+}
+
+// ModifyEpisode changes an episode in one transaction, like ModifyTitle: change gets the episode as it is stored now and its input
+// to edit, and returns whether it changed anything.
+func (s *Store) ModifyEpisode(ctx context.Context, id int64, change func(cur model.Episode, in *model.EpisodeInput) bool) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		cur, err := getEpisode(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		in := cur.Input()
+		if !change(*cur, &in) {
+			return nil
+		}
+		return updateEpisode(ctx, tx, id, in)
+	})
+}
+
+func updateEpisode(ctx context.Context, tx *sql.Tx, id int64, ei model.EpisodeInput) error {
 	ei.Normalize()
 	if err := ei.Validate().Err(); err != nil {
 		return err
@@ -290,46 +317,55 @@ func (s *Store) UpdateEpisode(ctx context.Context, id int64, ei model.EpisodeInp
 	if ei.Number == nil {
 		return model.FieldErrors{"number": "povinné"}
 	}
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		var seasonID int64
-		var oldNumber int
-		if err := tx.QueryRowContext(ctx, `SELECT season_id, number FROM episodes WHERE id = ?`, id).Scan(&seasonID, &oldNumber); errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		} else if err != nil {
-			return err
-		}
-		if ex, err := findURL(ctx, tx, ei.URL, 0, id); err != nil {
-			return err
-		} else if ex != nil {
-			return dupError(ex)
-		}
-		if fe, err := checkEpisodeMedia(ctx, tx, &ei); err != nil {
-			return err
-		} else if err := fe.Err(); err != nil {
-			return err
-		}
-		if *ei.Number != oldNumber {
-			var otherID int64
-			err := tx.QueryRowContext(ctx, `SELECT id FROM episodes WHERE season_id = ? AND number = ?`, seasonID, *ei.Number).Scan(&otherID)
-			switch {
-			case err == nil:
-				if _, err := tx.ExecContext(ctx, `UPDATE episodes SET number = -number WHERE id = ?`, otherID); err != nil {
-					return err
-				}
-				if _, err := tx.ExecContext(ctx, `UPDATE episodes SET number = ? WHERE id = ?`, *ei.Number, id); err != nil {
-					return err
-				}
-				if _, err := tx.ExecContext(ctx, `UPDATE episodes SET number = ? WHERE id = ?`, oldNumber, otherID); err != nil {
-					return err
-				}
-			case !errors.Is(err, sql.ErrNoRows):
+	var seasonID, titleID int64
+	var oldNumber int
+	var oldURL string
+	var oldResolution sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT e.season_id, e.number, e.url, s.title_id, e.resolution FROM episodes e JOIN seasons s ON s.id = e.season_id WHERE e.id = ?`, id).Scan(&seasonID, &oldNumber, &oldURL, &titleID, &oldResolution); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	if ex, err := findURL(ctx, tx, ei.URL, 0, id); err != nil {
+		return err
+	} else if ex != nil {
+		return dupError(ex)
+	}
+	if fe, err := checkEpisodeMedia(ctx, tx, &ei); err != nil {
+		return err
+	} else if err := fe.Err(); err != nil {
+		return err
+	}
+	if *ei.Number != oldNumber {
+		var otherID int64
+		err := tx.QueryRowContext(ctx, `SELECT id FROM episodes WHERE season_id = ? AND number = ?`, seasonID, *ei.Number).Scan(&otherID)
+		switch {
+		case err == nil:
+			if _, err := tx.ExecContext(ctx, `UPDATE episodes SET number = -number WHERE id = ?`, otherID); err != nil {
 				return err
 			}
+			if _, err := tx.ExecContext(ctx, `UPDATE episodes SET number = ? WHERE id = ?`, *ei.Number, id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE episodes SET number = ? WHERE id = ?`, oldNumber, otherID); err != nil {
+				return err
+			}
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE episodes SET number = ?, name = ?, url = ?, runtime_min = ?, poster_file = ?, preview_file = ? WHERE id = ?`,
-			*ei.Number, nstr(ei.Name), ei.URL, nint(ei.RuntimeMin), nstr(ei.PosterFile), nstr(ei.PreviewFile), id)
+	}
+	resolution := ei.Resolution
+	if ei.URL != episodeURL(oldURL) && sameInt(resolution, fromInt(oldResolution)) {
+		resolution = nil // another recording: what is known of the old one is not its resolution
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE episodes SET number = ?, name = ?, url = ?, runtime_min = ?, resolution = ?, poster_file = ?, preview_file = ? WHERE id = ?`,
+		*ei.Number, nstr(ei.Name), storedURL(ei.URL, seasonID, *ei.Number), nint(ei.RuntimeMin), nint(resolution), nstr(ei.PosterFile), nstr(ei.PreviewFile), id); err != nil {
 		return err
-	})
+	}
+	if ei.URL != episodeURL(oldURL) {
+		return relinkedVideo(ctx, tx, titleID, id)
+	}
+	return nil
 }
 
 func (s *Store) DeleteEpisode(ctx context.Context, id int64) error {
@@ -344,3 +380,24 @@ func (s *Store) EpisodeOwner(ctx context.Context, id int64) (titleID, seasonID i
 	}
 	return titleID, seasonID, err
 }
+
+// An episode without a source (known by its name only) is stored with a placeholder in the unique url column, so that no table
+// has to be rebuilt; storedURL makes the placeholder and episodeURL turns it back into the empty URL of the model.
+const missingPrefix = "missing:"
+
+func storedURL(u string, seasonID int64, number int) string {
+	if u != "" {
+		return u
+	}
+	return fmt.Sprintf("%s%d:%d", missingPrefix, seasonID, number)
+}
+
+func episodeURL(stored string) string {
+	if strings.HasPrefix(stored, missingPrefix) {
+		return ""
+	}
+	return stored
+}
+
+// sameInt tells whether two optional numbers are the same (both unknown, or equal).
+func sameInt(a, b *int) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }

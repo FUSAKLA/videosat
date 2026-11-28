@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"katalog/internal/db"
-	"katalog/internal/videodl"
+	"videosat/internal/db"
+	"videosat/internal/videodl"
 )
 
 // downloadsOff reports (and answers) that the local videos are switched off.

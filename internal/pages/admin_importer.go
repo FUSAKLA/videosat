@@ -3,14 +3,16 @@ package pages
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
-	"katalog/internal/importer"
-	"katalog/internal/importer/csfd"
-	"katalog/internal/importer/prehraj"
-	"katalog/internal/importer/tmdb"
+	"videosat/internal/importer"
+	"videosat/internal/importer/csfd"
+	"videosat/internal/importer/prehraj"
+	"videosat/internal/importer/tmdb"
 )
 
 // importerForm is the form for one entry of the wanted list.
@@ -26,6 +28,8 @@ type importerData struct {
 	adminBase
 	Form    importerForm
 	Editing bool
+	// MadeTitle: the edited import made this title, and saving runs the import again without it
+	MadeTitle string
 	// CanDirectors: a TMDB key is set, so the directors can be looked up
 	CanDirectors bool
 	// Advanced: the tab with the detailed form and YAML (always on when an item is edited)
@@ -83,10 +87,10 @@ func wantedFromForm(r *http.Request) (importer.Wanted, string) {
 }
 
 func (p *Pages) importerOff(w http.ResponseWriter, r *http.Request, sid string) bool {
-	if p.Importer != nil {
+	if p.importer() != nil {
 		return false
 	}
-	p.adminError(w, r, sid, http.StatusNotFound, "Import titulů je vypnutý (KATALOG_IMPORT=false).")
+	p.adminError(w, r, sid, http.StatusNotFound, "Import titulů je vypnutý (VIDEOSAT_IMPORT=false).")
 	return true
 }
 
@@ -94,7 +98,7 @@ func (p *Pages) importerPage(w http.ResponseWriter, r *http.Request, sid string)
 	if p.importerOff(w, r, sid) {
 		return
 	}
-	d := importerData{CanDownload: p.videosOn(), adminBase: p.base(r, sid, "Fronta", "importer"), Form: importerForm{Kind: "film"}, CanDirectors: p.Importer.CanLookupDirectors()}
+	d := importerData{CanDownload: p.videosOn(), adminBase: p.base(r, sid, "Fronta", "importer"), Form: importerForm{Kind: "film"}, CanDirectors: p.importer().CanLookupDirectors()}
 	p.render(w, http.StatusOK, "admin_importer.html", d)
 }
 
@@ -105,8 +109,9 @@ func (p *Pages) importerAddPage(w http.ResponseWriter, r *http.Request, sid stri
 	}
 	d := importerData{adminBase: p.base(r, sid, "Přidat titul", "importer-add"), Form: importerForm{Kind: "film"}}
 	if key := r.URL.Query().Get("edit"); key != "" {
-		if wnt, ok := p.Importer.WantedOf(key); ok {
+		if wnt, ok := p.importer().WantedOf(key); ok {
 			d.Form, d.Editing = formFromWanted(wnt), true
+			d.MadeTitle = p.importer().MadeTitle(key)
 		}
 	}
 	d.Advanced = d.Editing || r.URL.Query().Get("tab") == "advanced"
@@ -114,14 +119,46 @@ func (p *Pages) importerAddPage(w http.ResponseWriter, r *http.Request, sid stri
 }
 
 func (p *Pages) importerState(w http.ResponseWriter, r *http.Request, sid string) {
-	if p.Importer == nil {
+	if p.importer() == nil {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(p.Importer.Snapshot())
+	_ = json.NewEncoder(w).Encode(p.importer().Snapshot())
 }
+
+// importerLogJSON returns the importer log of a period for the queue page: ?since= RFC 3339 or "start" (since the importer started),
+// ?level= the lowest level, ?q= a text to contain. At most logLimit lines, the newest.
+func (p *Pages) importerLogJSON(w http.ResponseWriter, r *http.Request, sid string) {
+	if p.importer() == nil {
+		http.NotFound(w, r)
+		return
+	}
+	q := r.URL.Query()
+	since := p.importer().Started()
+	if v := q.Get("since"); v != "" && v != "start" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			http.Error(w, "since: RFC 3339", http.StatusBadRequest)
+			return
+		}
+		since = t
+	}
+	level := q.Get("level")
+	switch level {
+	case importer.LevelDebug, importer.LevelInfo, importer.LevelWarn, importer.LevelError:
+	default:
+		level = importer.LevelInfo
+	}
+	lines := p.importer().LogSince(level, q.Get("q"), since, logLimit)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{"lines": lines, "limit": logLimit})
+}
+
+// logLimit is how many lines of the log the queue page shows at most (the newest).
+const logLimit = 3000
 
 func (p *Pages) importerSave(w http.ResponseWriter, r *http.Request, sid string) {
 	if p.importerOff(w, r, sid) {
@@ -132,7 +169,7 @@ func (p *Pages) importerSave(w http.ResponseWriter, r *http.Request, sid string)
 		redirectErr(w, r, "/admin/importer/add", msg)
 		return
 	}
-	if _, err := p.Importer.ReplaceImport(r.PostFormValue("old_key"), wnt); err != nil {
+	if _, err := p.importer().ReplaceImport(r.PostFormValue("old_key"), wnt); err != nil {
 		if errors.Is(err, importer.ErrBusy) {
 			redirectErr(w, r, "/admin/importer/add", "Titul se právě importuje, zkus to za chvíli.")
 			return
@@ -157,7 +194,7 @@ func (p *Pages) importerQuick(w http.ResponseWriter, r *http.Request, sid string
 	}
 	var added int
 	var failed []string
-	for _, res := range p.Importer.AddLines(r.Context(), text, true) {
+	for _, res := range p.importer().AddLines(r.Context(), text, true) {
 		if res.Error != "" {
 			failed = append(failed, linkProblem(res))
 		} else {
@@ -179,7 +216,7 @@ func (p *Pages) importerQuick(w http.ResponseWriter, r *http.Request, sid string
 func linkProblem(r importer.LinkResult) string {
 	switch {
 	case errors.Is(r.Err, importer.ErrNoTMDB):
-		return r.Line + ": chybí klíč k TMDB (KATALOG_TMDB_KEY)"
+		return r.Line + ": chybí klíč k TMDB (VIDEOSAT_TMDB_KEY)"
 	case errors.Is(r.Err, importer.ErrNotOnCSFD), errors.Is(r.Err, csfd.ErrNotPage):
 		return r.Line + ": není to stránka filmu ani seriálu na csfd.cz"
 	case errors.Is(r.Err, csfd.ErrNoData):
@@ -204,8 +241,20 @@ func (p *Pages) importerRescan(w http.ResponseWriter, r *http.Request, sid strin
 		}
 	}
 	do := r.PostFormValue("do")
-	if do != importer.TaskLinks && do != importer.TaskImages && do != importer.TaskMetadata && do != importer.TaskPrehraj {
-		do = importer.TaskLinks
+	if do == "" {
+		do = r.URL.Query().Get("do") // the quick actions of a row of the list
+	}
+	kinds := []string{do}
+	switch do {
+	case importer.TaskLinks, importer.TaskUpdate, importer.TaskReimport, importer.TaskSources:
+	case importer.TaskImages, importer.TaskMetadata:
+		kinds = []string{importer.TaskUpdate}
+	case "prehraj": // the old button of the switch to prehraj.to
+		kinds = []string{importer.TaskReimport}
+	case "all": // refresh: the metadata, the images and the check of the links; nothing is replaced here (that is the explicit reimport)
+		kinds = []string{importer.TaskUpdate, importer.TaskLinks}
+	default:
+		kinds = []string{importer.TaskLinks}
 	}
 	back := "/admin/titles"
 	if q := r.PostFormValue("back"); strings.HasPrefix(q, "?") {
@@ -214,7 +263,7 @@ func (p *Pages) importerRescan(w http.ResponseWriter, r *http.Request, sid strin
 	if len(ids) == 1 && r.PostFormValue("back") == "" {
 		back = "/admin/titles/" + strconv.FormatInt(ids[0], 10)
 	}
-	n, err := p.Importer.EnqueueTasks(r.Context(), []string{do}, ids)
+	n, err := p.importer().EnqueueTasks(r.Context(), kinds, ids)
 	if err != nil {
 		p.serverError(w, r, sid, err)
 		return
@@ -228,15 +277,63 @@ func (p *Pages) importerRescan(w http.ResponseWriter, r *http.Request, sid strin
 
 // importerTasksRetry queues tasks that failed (or need a look) again; importerTasksDismiss removes them from the list.
 func (p *Pages) importerTasksRetry(w http.ResponseWriter, r *http.Request, sid string) {
-	p.taskAction(w, r, p.Importer.RetryTasks)
+	p.taskAction(w, r, p.importer().RetryTasks)
 }
 
 func (p *Pages) importerTasksDismiss(w http.ResponseWriter, r *http.Request, sid string) {
-	p.taskAction(w, r, p.Importer.DismissTasks)
+	p.taskAction(w, r, p.importer().DismissTasks)
+}
+
+// importerTasksTop moves the selected tasks that wait before the others (the page sends it with fetch).
+func (p *Pages) importerTasksTop(w http.ResponseWriter, r *http.Request, sid string) {
+	p.taskAction(w, r, p.importer().PrioritizeTasks)
+}
+
+// importerTasksPick is the owner's choice of a recording in the review of an import (the page sends it with fetch).
+func (p *Pages) importerTasksPick(w http.ResponseWriter, r *http.Request, sid string) {
+	if p.importer() == nil {
+		http.NotFound(w, r)
+		return
+	}
+	err := p.importer().PickRecording(r.PostFormValue("id"), strings.TrimSpace(r.PostFormValue("url")), r.PostFormValue("episode"), r.PostFormValue("reject") != "")
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		msg := "Volbu nejde uložit."
+		switch {
+		case errors.Is(err, importer.ErrBusy):
+			msg = "Titul se právě importuje, zkus to za chvíli."
+		case errors.Is(err, importer.ErrBadEpisode):
+			msg = "Díl zadej jako 1x05."
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]int{"n": 1})
+}
+
+// importerTasksAccept takes the selected tasks that need a look as fine ("Je to OK").
+func (p *Pages) importerTasksAccept(w http.ResponseWriter, r *http.Request, sid string) {
+	p.taskAction(w, r, p.importer().AcceptTasks)
+}
+
+// importerTasksDiscard gives the selected imports up ("Zahodit"): the titles they made are deleted with them.
+func (p *Pages) importerTasksDiscard(w http.ResponseWriter, r *http.Request, sid string) {
+	if p.importer() == nil {
+		http.NotFound(w, r)
+		return
+	}
+	res, err := p.importer().DiscardTasks(r.Context(), r.PostForm["ids"])
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		slog.Warn("discarding imports", "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"n": res.Removed, "deleted": res.Deleted, "kept": res.Kept})
 }
 
 func (p *Pages) taskAction(w http.ResponseWriter, r *http.Request, do func([]string) int) {
-	if p.Importer == nil {
+	if p.importer() == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -249,7 +346,7 @@ func (p *Pages) importerDeleteConfirm(w http.ResponseWriter, r *http.Request, si
 		return
 	}
 	key := r.URL.Query().Get("key")
-	wnt, ok := p.Importer.WantedOf(key)
+	wnt, ok := p.importer().WantedOf(key)
 	if !ok {
 		p.notFound(w, r, sid)
 		return
@@ -261,7 +358,7 @@ func (p *Pages) importerDelete(w http.ResponseWriter, r *http.Request, sid strin
 	if p.importerOff(w, r, sid) {
 		return
 	}
-	if !p.Importer.DismissImport(r.PostFormValue("key")) {
+	if !p.importer().DismissImport(r.PostFormValue("key")) {
 		redirectErr(w, r, "/admin/importer", "Položku nejde odebrat (neexistuje, nebo se právě importuje).")
 		return
 	}
@@ -270,14 +367,14 @@ func (p *Pages) importerDelete(w http.ResponseWriter, r *http.Request, sid strin
 
 // importerTasksPause takes the selected tasks that wait for their turn off the queue (the page sends it with fetch).
 func (p *Pages) importerTasksPause(w http.ResponseWriter, r *http.Request, sid string) {
-	p.taskAction(w, r, p.Importer.PauseTasks)
+	p.taskAction(w, r, p.importer().PauseTasks)
 }
 
 func (p *Pages) importerImportYAML(w http.ResponseWriter, r *http.Request, sid string) {
 	if p.importerOff(w, r, sid) {
 		return
 	}
-	n, err := p.Importer.ImportYAML(r.PostFormValue("yaml"))
+	n, err := p.importer().ImportYAML(r.PostFormValue("yaml"))
 	if err != nil {
 		redirectErr(w, r, "/admin/importer/add", "Seznam se nepodařilo načíst: "+err.Error())
 		return
@@ -286,11 +383,11 @@ func (p *Pages) importerImportYAML(w http.ResponseWriter, r *http.Request, sid s
 }
 
 func (p *Pages) importerExportYAML(w http.ResponseWriter, r *http.Request, sid string) {
-	if p.Importer == nil {
+	if p.importer() == nil {
 		http.NotFound(w, r)
 		return
 	}
-	text, err := p.Importer.ExportYAML()
+	text, err := p.importer().ExportYAML()
 	if err != nil {
 		p.serverError(w, r, sid, err)
 		return

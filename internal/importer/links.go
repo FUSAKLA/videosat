@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"katalog/internal/importer/csfd"
-	"katalog/internal/importer/prehraj"
-	"katalog/internal/importer/tmdb"
+	"videosat/internal/importer/csfd"
+	"videosat/internal/importer/prehraj"
+	"videosat/internal/importer/tmdb"
 )
 
 var (
@@ -73,7 +73,7 @@ func (s *Service) FromLink(ctx context.Context, link string) (Wanted, error) {
 	if series {
 		w.Expect, w.EpMin = tmdbSeasonCounts(info.Seasons), info.EpisodeMin
 	} else if info.Runtime > 0 {
-		w.MinMin = max(1, info.Runtime*minRuntimeShare/100)
+		w.MinMin, w.RunMin = max(1, info.Runtime*minRuntimeShare/100), info.Runtime
 	}
 	return w, nil
 }
@@ -99,7 +99,7 @@ func (s *Service) fromCSFD(ctx context.Context, link string) (Wanted, error) {
 			w.Eps = strconv.Itoa(len(show.Episodes))
 		}
 	} else if show.Runtime > 0 {
-		w.MinMin = max(1, show.Runtime*minRuntimeShare/100) // a recording much shorter than the film is a cut or a trailer
+		w.MinMin, w.RunMin = max(1, show.Runtime*minRuntimeShare/100), show.Runtime // a recording much shorter than the film is a cut or a trailer, much longer another film
 	}
 	return w, nil
 }
