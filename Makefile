@@ -47,15 +47,23 @@ run:
 	mkdir -p $(DEV_VIDEO)
 	$(DEV_ENV) go run ./cmd/videosat serve
 
+# Every package gets its test binary in dist/tests/<package path>/pkg.test, next to a copy of its testdata/ and with web/js and web/css
+# beside the tree (some tests read ../../web/...), and the binary is run from its own directory, as `go test` does.
+TEST_GOARCH ?= arm64
+
 test-on-pi:
 	@test -n "$(HOST)" || (echo "usage: make test-on-pi HOST=pi@address" && exit 1)
 	rm -rf dist/tests && mkdir -p dist/tests
 	for pkg in $$(go list ./...); do \
-	  name=$$(echo $$pkg | tr '/' '_'); \
-	  CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -o dist/tests/$$name.test $$pkg || exit 1; \
+	  rel=$${pkg#videosat}; rel=$${rel#/}; rel=$${rel:-.}; \
+	  dir=$$(go list -f '{{.Dir}}' $$pkg); \
+	  mkdir -p dist/tests/$$rel; \
+	  CGO_ENABLED=0 GOOS=linux GOARCH=$(TEST_GOARCH) go test -c -o dist/tests/$$rel/pkg.test $$pkg || exit 1; \
+	  if [ -d $$dir/testdata ]; then cp -r $$dir/testdata dist/tests/$$rel/; fi; \
 	done
-	rsync -a dist/tests/ $(HOST):/tmp/videosat-tests/
-	ssh $(HOST) 'for t in /tmp/videosat-tests/*.test; do echo "== $$t"; (cd /tmp/videosat-tests && $$t) || exit 1; done'
+	mkdir -p dist/tests/web && cp -r web/js web/css dist/tests/web/
+	rsync -a --delete dist/tests/ $(HOST):/tmp/videosat-tests/
+	ssh $(HOST) 'cd /tmp/videosat-tests && for t in $$(find . -name pkg.test | sort); do d=$$(dirname $$t); echo "== $$d"; (cd $$d && ./pkg.test) || exit 1; done'
 
 deploy: build-arm64
 	@test -n "$(HOST)" || (echo "usage: make deploy HOST=pi@address" && exit 1)
