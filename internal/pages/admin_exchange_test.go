@@ -3,6 +3,7 @@ package pages_test
 import (
 	"context"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -123,4 +124,45 @@ func titleCount(t *testing.T, e *env) int {
 	all, err := e.store.LoadAll(context.Background())
 	require.NoError(t, err)
 	return len(all)
+}
+
+// The bulk buttons of the review set the choice of the ordinary conflicts only: a locked title must stay on "skip" unless the owner
+// changes it on its own. web/js/exchange.js looks for the radios inside section[data-group="conflict"], so the page has to keep
+// the locked ones out of that group.
+func TestAdminImportReviewKeepsLockedChoicesOutOfTheBulkGroup(t *testing.T) {
+	src := newEnv(t)
+	a, b := film("Krtek", "https://example.org/krtek", 12), film("Rumcajs", "https://example.org/rumcajs", 12)
+	a.Description, b.Description = ptr("Popis ze souboru"), ptr("Popis ze souboru")
+	src.seed(a, b)
+	file := exportOf(t, src.login(), "")
+
+	dst := newEnv(t)
+	mineA, mineB := film("Krtek", "https://example.org/krtek", 12), film("Rumcajs", "https://example.org/rumcajs", 12)
+	mineA.Description, mineB.Description = ptr("Můj popis"), ptr("Můj popis")
+	mineB.Locked = true
+	dst.seed(mineA, mineB)
+	u := dst.login()
+	review := u.postMultipart("/admin/data/import", nil, "file", []byte(file)).Header().Get("Location")
+	page := u.getPage(review).Body.String()
+
+	conflict := between(t, page, `data-group="conflict"`, `</section>`)
+	locked := between(t, page, `data-group="locked"`, `</section>`)
+	assert.Contains(t, conflict, "Krtek")
+	assert.Contains(t, locked, "Rumcajs")
+	assert.Contains(t, conflict, `class="choice"`)
+	assert.Contains(t, locked, `class="choice"`)
+	assert.NotContains(t, conflict, "Rumcajs", "the locked title is not in the group of the bulk buttons")
+	js, err := os.ReadFile("../../web/js/exchange.js")
+	require.NoError(t, err)
+	assert.Contains(t, string(js), `section[data-group="conflict"] input.choice`, "the script is limited to the conflicts")
+}
+
+func between(t *testing.T, s, from, to string) string {
+	t.Helper()
+	i := strings.Index(s, from)
+	require.GreaterOrEqual(t, i, 0, from)
+	rest := s[i:]
+	j := strings.Index(rest, to)
+	require.GreaterOrEqual(t, j, 0, to)
+	return rest[:j]
 }

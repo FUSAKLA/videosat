@@ -19,12 +19,12 @@
 {{if .Conflicts}}<h2>Rozdíly: co použít?</h2>
 <div class="actions"><button class="btn small" type="button" data-all="mine">Všude ponechat moje</button><button class="btn small" type="button" data-all="theirs">Všude vzít ze souboru</button></div>
 <p class="hint">„Ponechat moje“ nechá hodnoty z katalogu. Co v katalogu chybí, se doplní tak jako tak. Štítky a kolekce se jen přidávají.</p>
-{{range .Conflicts}}<section class="exchange-item"><h3>{{.Name}} <span class="dim">{{.Type}}</span> {{template "choice" (dict "Index" .Index "Mine" "Ponechat moje" "Theirs" "Vzít ze souboru")}}</h3>
+{{range .Conflicts}}<section class="exchange-item" data-group="conflict"><h3>{{.Name}} <span class="dim">{{.Type}}</span> {{template "choice" (dict "Index" .Index "Mine" "Ponechat moje" "Theirs" "Vzít ze souboru")}}</h3>
 {{template "changes" .Changes}}</section>{{end}}{{end}}
 
 {{if .Locked}}<h2>Zamčené tituly</h2>
 <p class="hint">Zámek chrání titul před importem. Ve výchozím stavu se přeskočí.</p>
-{{range .Locked}}<section class="exchange-item"><h3>{{.Name}} <span class="dim">{{.Type}}</span> {{template "choice" (dict "Index" .Index "Mine" "Přeskočit" "Theirs" "Změnit ze souboru")}}</h3>
+{{range .Locked}}<section class="exchange-item" data-group="locked"><h3>{{.Name}} <span class="dim">{{.Type}}</span> {{template "choice" (dict "Index" .Index "Mine" "Přeskočit" "Theirs" "Změnit ze souboru")}}</h3>
 {{template "changes" .Changes}}</section>{{end}}{{end}}
 
 {{if .Fills}}<details><summary>Doplní se chybějící údaje ({{len .Fills}})</summary>
