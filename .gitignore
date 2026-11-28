@@ -1,0 +1,29 @@
+# build output
+dist/
+/videosat
+/spike
+*.test
+coverage.out
+
+# local application data (database, media, downloaded videos, caches)
+dev-data/
+*.db
+*.db-wal
+*.db-shm
+*.db.bak-*
+
+# local settings with keys and tokens (e.g. VIDEOSAT_TMDB_KEY, VIDEOSAT_PROD_TOKEN), read by make run
+.env
+.env.*
+!.env.example
+
+# agent and devcontainer settings, private notes for the agent
+.claude/
+.devcontainer/
+SKILLS.md
+
+# editors and operating systems
+.idea/
+.vscode/
+*.swp
+.DS_Store

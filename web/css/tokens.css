@@ -1,0 +1,53 @@
+/* Design tokens shared by the catalog and the administration (colors per theme, spacing, radii). Loaded before catalog.css / admin.css. */
+:root {
+  --u: 0.5rem;               /* 8 px: the spacing unit; use multiples and halves of it */
+  --radius-s: 0.5rem;
+  --radius: 0.75rem;
+  --radius-pill: 999px;
+
+  /* dark theme (default): neutral and subdued so that the projector does not glare */
+  --bg: #131110;
+  --surface: #1b1814;
+  --surface-2: #26211b;
+  --border: #2c2721;
+  --text: #EFEAE2;
+  --text-dim: #A39B8F;
+  --accent: #E3B661;          /* the one accent: progress, badges, focus of the eye */
+  --pill-on: #E3B661;
+  --pill-on-text: #1d1608;
+  --sel-bg: #3c2f20;          /* the selected button / segment / chip: quiet fill, not a bright one */
+  --sel-text: #F3E7D1;
+  --sel-bd: #8a6c3a;
+  --bw: 1px;                  /* border thickness of controls */
+  --focus: #FFFFFF;
+  /* states; each is readable as text on --surface and as a background under --pill-on-text */
+  --danger: #FF9A92;
+  --ok: #9AD9B0;
+  --warn: #E0B04A;
+  --info: #6FA8DC;
+  --neutral: #A39B8F;
+  --paused: #8F8FD6;
+  --veil: rgba(19, 17, 16, 0.86);
+}
+:root[data-theme="light"] {
+  --bg: #F1EDE6;
+  --surface: #FAF7F2;
+  --surface-2: #E8E2D8;
+  --border: #D9D1C4;
+  --text: #1c1812;
+  --text-dim: #6a6256;
+  --accent: #9a6a12;
+  --pill-on: #9a6a12;
+  --pill-on-text: #FFFFFF;
+  --sel-bg: #EBD9B4;
+  --sel-text: #3a2a0c;
+  --sel-bd: #b8913f;
+  --focus: #000000;
+  --danger: #B3261E;
+  --ok: #1E7F4F;
+  --warn: #8A5A00;
+  --info: #1F5F99;
+  --neutral: #6a6256;
+  --paused: #5B4FB0;
+  --veil: rgba(241, 237, 230, 0.86);
+}

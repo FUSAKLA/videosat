@@ -1,0 +1,113 @@
+{{define "epimg"}}<details class="imgpick" data-pick="{{.Kind}}" data-name="{{.Name}}" data-cur="{{.Cur}}" data-none="{{.None}}"><summary class="imgpick-sum" aria-label="{{.Label}}"><span class="imgpick-cur">{{if .Cur}}<img src="/media/{{.Cur}}" alt="" loading="lazy">{{else}}<span class="dim">{{.None}}</span>{{end}}</span></summary>
+<input type="hidden" name="{{.Name}}" value="{{.Cur}}"><div class="imgpick-body"></div></details>{{end}}
+{{define "err"}}{{if .}}<div class="error">{{.}}</div>{{end}}{{end}}
+{{define "gtile"}}<label class="gt-tile{{if .Selected}} sel{{end}}"><input class="sr" type="radio" name="{{.Name}}" value="{{.File}}"{{if .Selected}} checked{{end}}><img src="{{.URL}}" alt="" loading="lazy"><span class="badge-on">Použitý</span></label>{{end}}
+{{define "gallery"}}{{$n := .Name}}<div class="gt" data-gallery>
+{{range .Items}}{{if .Selected}}{{template "gtile" (dict "Name" $n "File" .File "URL" .URL "Selected" .Selected)}}{{end}}{{end}}{{range .More}}{{if .Selected}}{{template "gtile" (dict "Name" $n "File" .File "URL" .URL "Selected" .Selected)}}{{end}}{{end}}
+{{if or .Items .More}}<button class="gt-tile gt-act" type="button" data-more="{{.Name}}-more" aria-expanded="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="10" r="1.6" fill="currentColor"/><path d="M4 18l5-5 4 4 3-3 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><b>Z knihovny</b><span class="dim"><span data-n></span> {{.MoreUnit}}</span></button>{{end}}
+<label class="gt-tile gt-act gt-upload"><input class="sr" type="file" name="{{.UploadName}}" accept="{{.Accept}}"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V5M7 9l5-5 5 5M5 20h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><b data-file>Nahrát nový</b><span class="dim">nebo přetáhnout soubor</span></label>
+<label class="gt-tile gt-act gt-none{{if not .Current}} sel{{end}}"><input class="sr" type="radio" name="{{.Name}}" value=""{{if not .Current}} checked{{end}}><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6.5 6.5l11 11" stroke="currentColor" stroke-width="1.8"/></svg><b>{{.NoneLabel}}</b></label>
+</div>
+{{if or .Items .More}}<div class="gt gt-lib" id="{{.Name}}-more" hidden><template>{{range .Items}}{{if not .Selected}}{{template "gtile" (dict "Name" $n "File" .File "URL" .URL "Selected" false)}}{{end}}{{end}}{{range .More}}{{if not .Selected}}{{template "gtile" (dict "Name" $n "File" .File "URL" .URL "Selected" false)}}{{end}}{{end}}</template></div>{{end}}{{end}}
+{{define "content"}}<p class="kicker">{{if .ID}}Úprava titulu{{else}}Nový titul{{end}} · {{if .IsSeries}}Seriál{{else}}Film{{end}}{{if .ID}} <a class="xlink" href="/title.html?id={{.ID}}" target="_blank" rel="noopener">V katalogu</a>{{end}}</p>
+<h1 data-toc-skip>{{if .ID}}{{.Form.Name}}{{else}}Přidat titul{{end}}</h1>
+{{if and (not .ID) .CanRescan}}{{template "addtabs" "manual"}}{{end}}
+{{if not .ID}}<nav class="seg" aria-label="Druh titulu">{{range .Types}}<a class="segbtn{{if .On}} on{{end}}"{{if .On}} aria-current="page"{{end}} href="{{.Href}}">{{.Label}}</a>{{end}}</nav>{{end}}
+{{if .General}}<div class="toast bad" role="alert">{{.General}}</div>{{end}}
+<p class="hint req-note"><span class="req">*</span> povinné pole</p>
+<form class="tform" method="post" enctype="multipart/form-data" action="{{if .ID}}/admin/titles/{{.ID}}{{else}}/admin/titles{{end}}">
+{{template "csrf" .CSRF}}<input type="hidden" name="type" value="{{.Form.Type}}">{{if .ID}}<input type="hidden" name="title" value="{{.ID}}"><input type="hidden" name="back" value="/admin/titles/{{.ID}}">{{end}}
+<section class="panel"><h2>Základní údaje</h2>
+<div class="g2">
+<label class="field"><span class="label">Název <span class="req" aria-hidden="true">*</span></span><input type="text" name="name" value="{{.Form.Name}}" required{{if index .Fields "name"}} aria-invalid="true"{{end}}>{{template "err" index .Fields "name"}}</label>
+<label class="field"><span class="label">Původní název</span><input type="text" name="original_name" value="{{.Form.OriginalName}}" placeholder="Pokud se liší od českého"{{if index .Fields "original_name"}} aria-invalid="true"{{end}}>{{template "err" index .Fields "original_name"}}</label>
+</div>
+<label class="field"><span class="label">Popis</span><textarea name="description" rows="4">{{.Form.Description}}</textarea>{{template "err" index .Fields "description"}}</label>
+</section>
+<section class="panel"><h2>Parametry</h2><p class="hint">Rok, délka a jazyk.</p>
+<div class="g4">
+<label class="field"><span class="label">Rok</span><input type="number" name="year" value="{{.Form.Year}}" min="1880" max="2100"{{if index .Fields "year"}} aria-invalid="true"{{end}}>{{template "err" index .Fields "year"}}</label>
+<label class="field"><span class="label">Věk od</span><span class="inp"><input type="number" name="age_min" value="{{.Form.AgeMin}}" min="0" max="18" placeholder="–"{{if index .Fields "age_min"}} aria-invalid="true"{{end}}><span class="unit">let</span></span>{{template "err" index .Fields "age_min"}}</label>
+{{if not .IsSeries}}<label class="field"><span class="label">Délka</span><span class="inp"><input type="number" name="runtime_min" value="{{.Form.RuntimeMin}}" min="1" max="600"{{if index .Fields "runtime_min"}} aria-invalid="true"{{end}}><span class="unit">min</span></span>{{template "err" index .Fields "runtime_min"}}{{if .Form.Resolution}}<span class="hint">Rozlišení záznamu: {{.Form.Resolution}}</span>{{end}}</label>{{end}}
+<label class="field"><span class="label">Jazyk zvuku</span><input type="text" name="audio_lang" value="{{.Form.AudioLang}}" list="langs" maxlength="2" placeholder="cs"{{if index .Fields "audio_lang"}} aria-invalid="true"{{end}}>{{template "err" index .Fields "audio_lang"}}</label>
+<label class="field span2"><span class="label">Země původu</span><input type="text" name="country" value="{{.Form.Country}}" maxlength="100" placeholder="např. Česko, USA"{{if index .Fields "country"}} aria-invalid="true"{{end}}>{{template "err" index .Fields "country"}}<span class="hint">Podle ní jde v katalogu hledat. Více zemí oddělte čárkou.</span></label>
+<label class="field span2"><span class="label">Titulky</span><input type="text" name="subtitle_langs" value="{{.Form.SubtitleLangs}}" placeholder="cs, en"{{if index .Fields "subtitle_langs"}} aria-invalid="true"{{end}}>{{template "err" index .Fields "subtitle_langs"}}<span class="hint">Kódy jazyků oddělené čárkou.</span></label>
+<div class="span2 switches">
+<label class="fswitch"><input type="checkbox" name="is_dubbed" value="1"{{if .Form.IsDubbed}} checked{{end}}><span class="knob" aria-hidden="true"></span><span class="ftext"><b>Dabing</b></span></label>
+<label class="fswitch"><input type="checkbox" name="seen" value="1"{{if .Form.Seen}} checked{{end}}><span class="knob" aria-hidden="true"></span><span class="ftext"><b>Viděno</b><span class="hint">Označí titul jako už viděný (bez ohledu na rozkoukanost).</span></span></label>
+<label class="fswitch"><input type="checkbox" name="pinned" value="1"{{if .Form.Pinned}} checked{{end}}><span class="knob" aria-hidden="true"></span><span class="ftext"><b>Připnout navrch</b><span class="hint">V katalogu se zobrazí jako první.</span></span></label>
+<label class="fswitch"><input type="checkbox" name="locked" value="1"{{if .Form.Locked}} checked{{end}}><span class="knob" aria-hidden="true"></span><span class="ftext"><b>Zamknout před importem</b><span class="hint">Pojistka pro ručně poskládané tituly: import ani reimport na titul nesáhnou (nepřidají ani nepřejmenují díly, nenahradí odkazy) a titul se nesmaže ani při zahození importu. Obrázky a popisné údaje se aktualizují dál.</span></span></label>
+</div>
+</div>
+<datalist id="langs"><option value="cs"><option value="sk"><option value="en"><option value="de"></datalist>
+</section>
+<section class="panel"><h2>Zdroj a hodnocení</h2>
+{{if not .IsSeries}}<label class="field"><span class="label">URL{{if .Source}} <span class="pill">{{.Source}}</span>{{end}} <span class="req" aria-hidden="true">*</span></span><input type="url" name="url" value="{{.Form.URL}}" required>
+{{template "err" index .Fields "url"}}{{if .DupHref}}<a href="{{.DupHref}}">Otevřít existující</a>{{end}}</label>{{end}}
+<div class="g2">
+<label class="field"><span class="label">ČSFD</span><span class="inp"><input type="number" name="csfd_percent" value="{{.Form.CsfdPercent}}" min="0" max="100"{{if index .Fields "csfd_percent"}} aria-invalid="true"{{end}}><span class="unit">%</span></span>{{template "err" index .Fields "csfd_percent"}}</label>
+<label class="field"><span class="label">Odkaz na ČSFD</span><input type="url" name="csfd_url" value="{{.Form.CsfdURL}}"{{if index .Fields "csfd_url"}} aria-invalid="true"{{end}}>{{template "err" index .Fields "csfd_url"}}</label>
+</div>
+<label class="field"><span class="label">Odkaz na TMDB</span><input type="url" name="tmdb_url" value="{{.Form.TmdbURL}}" placeholder="https://www.themoviedb.org/{{if .IsSeries}}tv/57911-doraemon{{else}}movie/603-the-matrix{{end}}"{{if index .Fields "tmdb_url"}} aria-invalid="true"{{end}}>{{template "err" index .Fields "tmdb_url"}}<span class="hint">Po uložení se podle něj doplní chybějící režie, popis, rok, původní název a hodnocení. Prázdné pole odkaz odebere.</span></label>
+</section>
+<section class="panel"><h2>Zařazení</h2><p class="hint">Čárkou nebo Enterem se přidá další hodnota.</p>
+<label class="field"><span class="label">Režie</span><input type="text" name="director" value="{{.Form.Director}}" maxlength="200" data-tokens data-add="Přidat režiséra…"{{if index .Fields "director"}} aria-invalid="true"{{end}}>{{template "err" index .Fields "director"}}<span class="hint">Režisér s aspoň třemi tituly bez vlastní kolekce má v katalogu automatickou kolekci.</span></label>
+<label class="field"><span class="label">Kolekce</span><input type="text" name="collection" value="{{.Form.Collection}}" list="collections" maxlength="100" data-tokens data-add="Přidat do kolekce…"{{if index .Fields "collection"}} aria-invalid="true"{{end}}>{{template "err" index .Fields "collection"}}<span class="hint">Titul může být ve více kolekcích. Tituly se stejnou kolekcí jsou v katalogu jedna dlaždice, např. „Hayao Miyazaki“.</span><datalist id="collections">{{range .Collections}}<option value="{{.}}">{{end}}</datalist></label>
+<label class="field"><span class="label">Štítky <span class="count" data-count></span></span><input type="text" name="tags" value="{{.Form.Tags}}" data-tokens data-max="20" data-add="Přidat štítek…"{{if index .Fields "tags"}} aria-invalid="true"{{end}}>{{template "err" index .Fields "tags"}}</label>
+</section>
+<section class="panel"><h2>Obrázek</h2><p class="hint">{{index .Limits "poster"}}. V katalogu se ořezává na 16:9.</p>
+{{template "gallery" (dict "Name" "poster_file" "Items" .Posters "More" .MorePosters "Current" .Form.PosterFile "MoreUnit" "obrázků" "UploadName" "poster_upload" "Accept" "image/jpeg,image/png,image/webp" "NoneLabel" "Bez obrázku")}}{{template "err" index .Fields "poster_file"}}
+</section>
+<section class="panel"><h2>GIF náhled</h2><p class="hint">{{index .Limits "preview"}}.</p>
+{{template "gallery" (dict "Name" "preview_file" "Items" .Previews "More" .MorePreviews "Current" .Form.PreviewFile "MoreUnit" "GIFů" "UploadName" "preview_upload" "Accept" "image/gif" "NoneLabel" "Bez náhledu")}}{{template "err" index .Fields "preview_file"}}
+</section>
+{{if and .ID .CanDownload}}<section class="panel"><div class="prow"><div><h2>Lokální video</h2>
+<p class="status"><span class="pill{{if .DL.Done}} ok{{end}}">{{if .DL.Total}}Uloženo {{.DL.Done}} z {{.DL.Total}}{{if .DL.Failed}}, s chybou {{.DL.Failed}}{{end}}{{else}}Nestaženo{{end}}</span></p>
+<p class="hint">Stahuje se v původní kvalitě z odkazu na přehraj.to, po jednom. Průběh je ve Frontě → Stahování videí.</p></div>
+<div class="pacts"><button class="btn" type="submit" formnovalidate formaction="/admin/downloads/start">{{if .DL.Failed}}Zkusit znovu{{else}}Stáhnout lokálně{{end}}</button>
+{{if .DLOn}}<button class="btn" type="submit" formnovalidate formaction="/admin/downloads/stop">Zrušit stahování</button>{{end}}
+{{if .DL.Done}}<a class="btn danger" href="/admin/downloads/delete?title={{.ID}}&amp;back=/admin/titles/{{.ID}}">Smazat uložená videa</a>{{end}}</div></div></section>{{end}}
+{{if .ID}}<section class="panel danger-zone"><div class="prow"><div><b>Smazat titul</b><p class="hint">Odstraní titul z katalogu. Akci nelze vrátit.</p></div><a class="btn danger small" href="/admin/titles/{{.ID}}/delete">Smazat…</a></div></section>{{end}}
+<div class="actbar"><span class="hint">Změny se uloží až tlačítkem Uložit.</span><span class="grow"></span>
+{{if .ID}}<details class="menu"><summary class="btn icon" aria-label="Další akce">…</summary><div class="menu-body">
+<a class="btn small" href="/admin/titles/{{.ID}}/reset-progress" title="Zapomene, kde jsi skončil a které díly jsi viděl"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4M12 8v4l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>Vynulovat rozkoukanost</a>
+{{if .CanRescan}}<button class="btn small" type="submit" formnovalidate formaction="/admin/importer/rescan" name="do" value="all" title="Doplní, co chybí (metadata z ČSFD a TMDB, obrázky) a zkontroluje odkazy; nic nenahrazuje"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>Aktualizovat</button>
+{{if not .Form.Locked}}<button class="btn small" type="submit" formnovalidate formaction="/admin/importer/rescan" name="do" value="reimport" data-ask="Reimport: titul se znovu vyhledá a jeho odkazy, délky a obrázky z nahrávek se nahradí nalezenými (širší plakát, název, štítky a popis zůstanou; díly, které hledání nenajde, zůstanou). Neuložené změny formuláře se ztratí. Výsledek uvidíš ve Frontě." data-ask-label="Reimportovat" title="Znovu vyhledá titul a nahradí jeho odkazy a obrázky z nahrávek"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6M20 20v-6h-6M5.6 15a7 7 0 0 0 12.3 2M18.4 9A7 7 0 0 0 6.1 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>Reimport</button>{{end}}{{if and .IsSeries (not .Form.Locked)}}<button class="btn small" type="submit" formnovalidate formaction="/admin/importer/rescan" name="do" value="sources" title="Vyhledá nahrávky k šedým dílům (znám je jen podle názvu) vybraných seriálů. Nic, co už je, nenahrazuje; zamčené přeskočí."><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="2"></circle><path d="M16 16l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg>Dohledat zdroje</button>{{end}}{{end}}
+</div></details>{{end}}
+<a class="btn" href="/admin/titles">Zrušit</a><button class="btn primary" type="submit">Uložit</button></div>
+</form>
+{{if and .ID .IsSeries}}
+<h2>Řady</h2>
+{{/* The pictures to choose from are here once; a picker of an episode builds its list from them when it is opened (dirty.js). */}}
+<template id="pick-poster">{{range .Posters}}<label class="choice"><input type="radio" value="{{.File}}"><span class="frame"><img data-src="{{.URL}}" alt=""></span></label>{{end}}</template>
+<template id="pick-preview">{{range .Previews}}<label class="choice"><input type="radio" value="{{.File}}"><span class="frame"><img data-src="{{.URL}}" alt=""></span></label>{{end}}</template>
+{{range .Seasons}}<details id="season-{{.ID}}"><summary>{{.Number}}. řada{{if .Name}} – {{.Name}}{{end}} <span class="dim">&nbsp;({{len .Episodes}})</span></summary>
+<form class="toolbar" method="post" action="/admin/seasons/{{.ID}}">{{template "csrf" $.CSRF}}
+<input type="number" name="number" value="{{.Number}}" min="1" max="9999" aria-label="Číslo řady"><input type="text" name="name" value="{{.Name}}" placeholder="Název řady (nepovinný)" aria-label="Název řady">
+<button class="btn small" type="submit">Uložit řadu</button><a class="btn small danger" href="/admin/seasons/{{.ID}}/delete">Smazat řadu</a></form>
+{{if .Episodes}}<form method="post" action="/admin/seasons/{{.ID}}/episodes/save">{{template "csrf" $.CSRF}}<button class="sr-only" type="submit" name="action" value="save" tabindex="-1" aria-hidden="true">Uložit</button>
+<div class="scroll-x"><table class="eps"><tr><th>#</th><th>Název</th><th>Délka</th><th>Rozlišení</th><th>Odkaz</th><th>Obrázek</th><th>GIF</th><th><span class="sr-only">Akce</span></th></tr>
+{{range $ep := .Episodes}}<tr><td class="num"><input type="hidden" name="ep" value="{{.ID}}">{{.Number}}</td>
+<td><input type="text" name="name_{{.ID}}" value="{{.Name}}" aria-label="Název epizody {{.Number}}"></td>
+<td class="len"><input type="number" name="runtime_{{.ID}}" value="{{.Runtime}}" min="1" max="600" aria-label="Délka epizody {{.Number}}"></td>
+<td class="dim">{{.Resolution}}</td>
+<td><input type="url" name="url_{{.ID}}" value="{{.URL}}" aria-label="Odkaz epizody {{.Number}}"></td>
+<td>{{template "epimg" (dict "Name" (printf "poster_%d" .ID) "Kind" "poster" "Cur" .Poster "None" "(obrázek seriálu)" "Label" (printf "Obrázek epizody %d" .Number))}}</td>
+<td>{{template "epimg" (dict "Name" (printf "preview_%d" .ID) "Kind" "preview" "Cur" .Preview "None" "žádný" "Label" (printf "GIF epizody %d" .Number))}}</td>
+<td class="btns"><button class="btn small" type="submit" name="action" value="up:{{.ID}}"{{if .First}} disabled{{end}} aria-label="Posunout epizodu {{.Number}} nahoru">↑</button>
+<button class="btn small" type="submit" name="action" value="down:{{.ID}}"{{if .Last}} disabled{{end}} aria-label="Posunout epizodu {{.Number}} dolů">↓</button>
+<a class="btn small danger" href="/admin/episodes/{{.ID}}/delete" aria-label="Smazat epizodu {{.Number}}">✕</a></td></tr>{{end}}</table></div>
+<div class="actions"><button class="btn primary" type="submit" name="action" value="save">Uložit epizody</button></div></form>{{else}}<p class="dim">Tato řada zatím nemá epizody.</p>{{end}}
+<h3>Hromadně vložit epizody</h3>
+<form method="post" action="/admin/seasons/{{.ID}}/episodes">{{template "csrf" $.CSRF}}
+<label class="field"><span class="label">Jeden řádek = jedna epizoda: <code>url</code> nebo <code>url ; název ; délka</code></span><textarea name="lines" placeholder="https://…; První díl; 11"></textarea></label>
+<div class="actions"><button class="btn" type="submit" name="step" value="preview">Zkontrolovat</button></div></form>
+</details>{{else}}<p class="dim">Seriál zatím nemá řady.</p>{{end}}
+<h3>Přidat řadu</h3>
+<form class="toolbar" method="post" action="/admin/titles/{{.ID}}/seasons">{{template "csrf" .CSRF}}
+<input type="number" name="number" min="1" max="9999" placeholder="Číslo (nepovinné)" aria-label="Číslo řady"><input type="text" name="name" placeholder="Název (nepovinný)" aria-label="Název řady">
+<button class="btn" type="submit">+ Přidat řadu</button></form>
+{{else if .IsSeries}}<p class="hint">Řady a epizody se přidávají po uložení seriálu.</p>{{end}}
+{{end}}
+
+{{define "scripts"}}<script src="/js/dirty.js"></script><script src="/js/title-form.js"></script>{{end}}

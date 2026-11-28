@@ -1,0 +1,1067 @@
+openapi: 3.0.3
+info:
+  title: Videosat API
+  version: "1.0"
+  description: |
+    REST API of the catalog of films, series and videos. Reading is open on the home network.
+    Writing and administration require the cookie `videosat_session` (after logging in with the PIN; writes with the cookie must have
+    the header `X-Videosat: 1`) or the header `Authorization: Bearer <token>`.
+    `PATCH` works as a JSON merge: an omitted field is unchanged, `null` clears the field.
+security:
+  - bearer: []
+  - cookie: []
+paths:
+  /healthz:
+    get:
+      summary: Service status
+      security: []
+      responses:
+        "200": { description: ok }
+  /media/{file}:
+    get:
+      summary: Media file
+      security: []
+      parameters:
+        - { name: file, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: image or GIF }
+        "404": { $ref: "#/components/responses/Error" }
+  /video/{file}:
+    get:
+      summary: Locally stored video (supports Range)
+      security: []
+      parameters:
+        - { name: file, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: MP4 video }
+        "206": { description: Part of the video }
+        "404": { $ref: "#/components/responses/Error" }
+  /video-thumbs/{file}/{img}:
+    get:
+      summary: A snapshot of a locally stored video for the preview of the seek bar (1.jpg, 2.jpg … spread over its length)
+      security: []
+      parameters:
+        - { name: file, in: path, required: true, schema: { type: string } }
+        - { name: img, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: JPEG snapshot }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/openapi.yaml:
+    get:
+      summary: Tato specifikace
+      security: []
+      responses:
+        "200": { description: OpenAPI YAML }
+  /api/v1/titles:
+    get:
+      summary: List of titles
+      security: []
+      parameters:
+        - { name: type, in: query, schema: { type: string, enum: [film, series, video] } }
+        - { name: tag, in: query, description: Repeatable; a title must have all the tags, schema: { type: array, items: { type: string } }, style: form, explode: true }
+        - { name: lang, in: query, schema: { type: string } }
+        - { name: dur, in: query, schema: { type: string, enum: [short, long] } }
+        - { name: q, in: query, description: Search ignoring letter case and diacritics, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [name, -created, -year, -csfd], default: name } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 2000 } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: Seznam
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  items: { type: array, items: { $ref: "#/components/schemas/TitleSummary" } }
+        "400": { $ref: "#/components/responses/Error" }
+    post:
+      summary: Creates a title (for a series with nested seasons and episodes, atomically)
+      requestBody: { $ref: "#/components/requestBodies/TitleInput" }
+      responses:
+        "201": { $ref: "#/components/responses/TitleDetail" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/titles/{id}:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    get:
+      summary: Title detail including seasons and episodes
+      security: []
+      parameters:
+        - { name: dur, in: query, description: Keeps only the episodes in the duration band, schema: { type: string, enum: [short, long] } }
+      responses:
+        "200": { $ref: "#/components/responses/TitleDetail" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      summary: Updates a title (`tags` replaces the whole list, the type does not change)
+      requestBody: { $ref: "#/components/requestBodies/TitleInput" }
+      responses:
+        "200": { $ref: "#/components/responses/TitleDetail" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Deletes a title (media files stay)
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/titles/{id}/random-episode:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    get:
+      summary: Redirects (302) to the link of a random episode of a series
+      security: []
+      parameters:
+        - { name: dur, in: query, description: Only episodes in the duration band, schema: { type: string, enum: [short, long] } }
+      responses:
+        "302": { description: Redirect to the original website with the video }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/titles/{id}/seasons:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    post:
+      summary: Adds a season (`number` optional, otherwise the next in order)
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SeasonInput" }
+      responses:
+        "201":
+          description: The created season
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Season" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/seasons/{id}:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    patch:
+      summary: Updates a season
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SeasonInput" }
+      responses:
+        "200":
+          description: The updated season
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Season" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Deletes a season including its episodes
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/seasons/{id}/episodes:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    post:
+      summary: Bulk adding of episodes (atomic)
+      description: |
+        A missing `number` is computed. On an error or a duplicate nothing is written and the response (400 or 409)
+        contains `conflicts[]` and `errors[]`. With `skip_duplicates=true` the duplicates are skipped.
+      parameters:
+        - { name: skip_duplicates, in: query, schema: { type: boolean } }
+        - { name: dry_run, in: query, description: "Writes nothing; returns 200 with conflicts[] and errors[] for a preview", schema: { type: boolean } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [episodes]
+              properties:
+                episodes: { type: array, items: { $ref: "#/components/schemas/EpisodeInput" } }
+      responses:
+        "200": { description: Result of the trial run (dry_run) }
+        "201":
+          description: Written
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  created: { type: array, items: { $ref: "#/components/schemas/Episode" } }
+                  skipped: { type: array, items: { $ref: "#/components/schemas/Conflict" } }
+        "400": { $ref: "#/components/responses/BulkError" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/BulkError" }
+  /api/v1/episodes/{id}:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    patch:
+      summary: Updates an episode (an occupied number is swapped)
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EpisodeInput" }
+      responses:
+        "200":
+          description: The updated episode
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Episode" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Deletes an episode
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/suggest:
+    get:
+      summary: Autocomplete (titles and episodes; ignoring diacritics and letter case)
+      security: []
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 20, default: 8 } }
+      responses:
+        "200":
+          description: Suggestions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind: { type: string, enum: [title, episode] }
+                        id: { type: integer, description: "For an episode the id of the series" }
+                        title: { type: string }
+                        subtitle: { type: string }
+                        poster_url: { type: string, nullable: true }
+                        url: { type: string, nullable: true, description: "Episode only: the link to play" }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/search-history:
+    get:
+      summary: Latest successful searches (shared by the household), newest first
+      security: []
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 8 } }
+      responses:
+        "200":
+          description: Dotazy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { type: string } }
+        "400": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Remove one query from the search history (q) or all of it (all=1); open, but needs the header X-Videosat 1
+      security: []
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: all, in: query, schema: { type: string, enum: ["1"] } }
+        - { name: X-Videosat, in: header, required: true, schema: { type: string, enum: ["1"] } }
+      responses:
+        "204": { description: Smazáno }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/filters:
+    get:
+      summary: Available filter values with counts (under all active filters except the filter of the given dimension)
+      security: []
+      parameters:
+        - { name: type, in: query, schema: { type: string } }
+        - { name: tag, in: query, schema: { type: array, items: { type: string } } }
+        - { name: lang, in: query, schema: { type: string } }
+        - { name: dur, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Facety
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  types: { type: array, items: { $ref: "#/components/schemas/FilterFacet" } }
+                  durations: { type: array, items: { $ref: "#/components/schemas/FilterFacet" } }
+                  tags: { type: array, items: { $ref: "#/components/schemas/FilterFacet" } }
+                  languages: { type: array, items: { $ref: "#/components/schemas/FilterFacet" } }
+  /api/v1/tags:
+    get:
+      summary: All tags with their usage count
+      security: []
+      responses:
+        "200":
+          description: Tags
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Tag" } }
+  /api/v1/tags/{id}:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    patch:
+      summary: Renames a tag (a match with an existing one is a merge)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        "204": { description: Renamed }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Deletes a tag (removes it from all titles)
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/wanted:
+    get:
+      summary: "The imports in the queue (the titles that wait, run, are paused, failed or need a look)"
+      description: >
+        Every entry has the fields of the wanted title and a `status` (queued, running, paused, failed, review) with the reason or
+        progress in `detail`. A title that was imported is in the catalog and gone from the queue, so an empty list means done.
+        `status` (repeatable, e.g. `?status=review&status=failed`) keeps only the entries with those statuses.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { type: array, items: { type: string, enum: [queued, running, paused, failed, review] } }
+          style: form
+          explode: true
+      responses:
+        "200":
+          description: The list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  items: { type: array, items: { $ref: "#/components/schemas/WantedItem" } }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      summary: Queues the import of a title (a waiting or failed entry with the same key is replaced)
+      description: >
+        Either the fields of the entry, or `link`: the address of the film or series on themoviedb.org or csfd.cz. The kind, the
+        name, the year and the other names are then read from the page (TMDB needs the TMDB key, otherwise 409; a ČSFD page
+        also gives the description, the rating and, for a series, the number of episodes of its seasons), the link is kept
+        with the entry, and the other fields of the request (tags, lang, dub, exclude, eps, …) are kept
+        as given.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WantedInput" }
+      responses:
+        "201":
+          description: Added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WantedItem" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/wanted/{key}:
+    parameters:
+      - { name: key, in: path, required: true, description: "kind:slug of the name, e.g. film:muj-soused-totoro", schema: { type: string } }
+    put:
+      summary: "Replaces a title in the queue of imports (the name may change); 409 while it is being imported"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WantedInput" }
+      responses:
+        "200":
+          description: Replaced
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WantedItem" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: "Removes a title from the queue of imports (what is in the catalog stays); 404 when there is none or it is running"
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/importer/log:
+    get:
+      summary: The last lines of the importer log (what was searched, why a title was not found, failed requests)
+      parameters:
+        - { name: level, in: query, description: Lowest level to return, schema: { type: string, enum: [debug, info, warn, error] } }
+        - { name: q, in: query, description: Only lines containing the text (case-insensitive), e.g. the name of a title, schema: { type: string } }
+        - { name: since, in: query, description: Only lines from this time on (RFC 3339), schema: { type: string, format: date-time } }
+        - { name: limit, in: query, description: "The newest n lines (default 1000; 0 or all = every matching line)", schema: { type: string } }
+      responses:
+        "200":
+          description: The lines, newest last. The whole history since the server started, kept in a file in the import directory (rotated at about 8 MB, emptied on restart)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer, description: Number of matching lines }
+                  returned: { type: integer }
+                  truncated: { type: boolean, description: limit cut some of the matching lines off }
+                  oldest: { type: string, format: date-time, nullable: true, description: The oldest line the log still holds }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        t: { type: string, description: Time of day (HH:MM:SS) }
+                        at: { type: string, format: date-time }
+                        level: { type: string }
+                        text: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/tmdb/search:
+    get:
+      summary: Looks films and series up on TMDB (the addresses in the result are what POST /wanted takes as `link`)
+      parameters:
+        - { name: q, in: query, required: true, description: The typed name (at least two characters), schema: { type: string } }
+      responses:
+        "200":
+          description: Up to eight suggestions, the most relevant first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        kind: { type: string, enum: [film, series] }
+                        name: { type: string, description: The Czech name (the original when there is no Czech one) }
+                        original_name: { type: string }
+                        year: { type: integer }
+                        overview: { type: string }
+                        poster: { type: string, description: A small picture }
+                        url: { type: string, description: The address of the page on TMDB }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: There is no TMDB key (VIDEOSAT_TMDB_KEY), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /api/v1/wanted/process:
+    post:
+      summary: Queues imports that failed, need a look or are paused again
+      description: >
+        With `keys` the given entries, without keys all of them. A repeated attempt searches without the cache of the search
+        pages. The work runs in the background (prehraj.to allows about 5 requests a minute), follow it in the list.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                keys: { type: array, items: { type: string } }
+                fresh: { type: boolean, description: Ignore the cache of the search pages }
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queued: { type: integer }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/wanted/accept:
+    post:
+      summary: Takes imports that need a look as fine ("Je to OK")
+      description: >
+        The entries leave the list and what their check reported (missing episodes, episodes that were not added, recordings of
+        another length) is not reported again for the title. Nothing is locked.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [keys], properties: { keys: { type: array, items: { type: string } } } }
+      responses:
+        "200": { description: How many were accepted, content: { application/json: { schema: { type: object, properties: { accepted: { type: integer } } } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/wanted/discard:
+    post:
+      summary: Gives imports up ("Zahodit")
+      description: >
+        The entries leave the list and a title an import made (and that was not accepted) is deleted with it, unless it is locked.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [keys], properties: { keys: { type: array, items: { type: string } } } }
+      responses:
+        "200":
+          description: What was done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  removed: { type: integer }
+                  deleted: { type: array, items: { type: string }, description: Names of the deleted titles }
+                  kept: { type: array, items: { type: string }, description: Names of the locked titles that stayed }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/wanted/{key}/pick:
+    post:
+      summary: Chooses or refuses a recording for an import, which then runs again
+      description: >
+        A film takes `url` as its recording; a series takes it for the episode `episode` ("1x05"; a compilation can be one episode).
+        With `reject` the recording is refused and never chosen for the title again. When the import completed a title that was in the
+        catalog before, it runs as a reimport of that title.
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string }
+                episode: { type: string }
+                reject: { type: boolean }
+      responses:
+        "202": { description: Queued again }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/rescan:
+    get:
+      summary: The actions on titles (update, check links) that wait, run or failed, and the last broken links
+      description: >
+        The actions are tasks of the queue: a successful one is gone when it finishes, so the list holds only what waits, runs,
+        failed (`status` failed, with the reason in `detail`) or needs a look (`review`, an unsure match on TMDB).
+      responses:
+        "200":
+          description: running (something waits or runs), tasks, and the broken links found by the last link checks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  running: { type: boolean }
+                  finished: { type: string, format: date-time }
+                  tasks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, description: "kind:title id" }
+                        kind: { type: string, enum: [update, links, import] }
+                        title_id: { type: integer }
+                        label: { type: string }
+                        status: { type: string, enum: [queued, running, failed, review] }
+                        detail: { type: string }
+                  broken:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        title_id: { type: integer }
+                        title: { type: string }
+                        where: { type: string }
+                        url: { type: string }
+                        reason: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      summary: Queues actions on titles (check the links, update, reimport)
+      description: >
+        The actions go to the queue (one task per title and action, the same one is not queued twice) and run in the background,
+        one kind at a time within its limit; they wait while a video is playing. By default only the links are checked (`links`), broken ones are only reported (nothing is
+        deleted). With `update` what is missing is completed from ČSFD and TMDB and the images are renewed (a sharp poster, the
+        small images made again from the snapshots); `images` and `metadata` are its old names. With `reimport` the titles
+        (`title_ids` required, locked ones are left out) are searched again and what is found replaces their recordings; it is an
+        import task and is followed in GET /wanted. `refresh` (the old form) means links and update.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title_ids: { type: array, items: { type: integer }, description: Only these titles (default all) }
+                links: { type: boolean, description: Check the links (default true unless other actions are chosen explicitly) }
+                update: { type: boolean, description: Complete the metadata and renew the images }
+                images: { type: boolean, description: Deprecated; update }
+                metadata: { type: boolean, description: Deprecated; update }
+                reimport: { type: boolean, description: Search the titles again and replace their recordings }
+                sources: { type: boolean, description: "Search the recordings of the grey episodes (known by name only); title_ids optional, without it all series that have some. Nothing is replaced, locked titles are skipped" }
+                prehraj: { type: boolean, description: Deprecated; reimport }
+                refresh: { type: boolean, description: Deprecated; links and update }
+      responses:
+        "202":
+          description: Started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  started: { type: boolean }
+                  queued: { type: integer, description: How many tasks were added }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/settings:
+    get:
+      summary: Catalog settings (background and theme)
+      security: []
+      responses:
+        "200": { $ref: "#/components/responses/Settings" }
+    patch:
+      summary: Updates the settings (`background_file` is a file of kind background or null, `theme` dark or light)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                background_file: { type: string, nullable: true }
+                theme: { type: string, enum: [dark, light] }
+                paging: { type: string, enum: [pages, scroll], description: "Browsing of long lists: pages or scroll" }
+      responses:
+        "200": { $ref: "#/components/responses/Settings" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/login:
+    post:
+      summary: Login with the PIN (sets the cookie videosat_session)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin]
+              properties:
+                pin: { type: string }
+      responses:
+        "204": { description: Logged in }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/logout:
+    post:
+      summary: Logout
+      responses:
+        "204": { description: Logged out }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/stats:
+    get:
+      summary: Statistiky
+      responses:
+        "200":
+          description: Statistiky
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  titles: { type: integer }
+                  media_files: { type: integer }
+                  media_bytes: { type: integer, format: int64 }
+                  disk_free_bytes: { type: integer, format: int64 }
+                  version: { type: string }
+                  limits:
+                    type: object
+                    description: Limits of uploaded files by kind (bytes, px, formats)
+                    additionalProperties: { type: object }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/backup:
+    get:
+      summary: A consistent copy of the database (VACUUM INTO)
+      responses:
+        "200":
+          description: Soubor SQLite
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/media:
+    get:
+      summary: List of media files with where they are used
+      responses:
+        "200":
+          description: Soubory
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/MediaFile" } }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      summary: Uploads an image or GIF
+      description: The `kind` field must precede the `file` field in the multipart body (or be given in the `?kind=` query).
+      parameters:
+        - { name: kind, in: query, schema: { type: string, enum: [poster, preview, background] } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [kind, file]
+              properties:
+                kind: { type: string, enum: [poster, preview, background] }
+                file: { type: string, format: binary }
+      responses:
+        "201":
+          description: Stored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaFile" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+  /api/v1/media/import:
+    post:
+      summary: Imports files from the incoming/ folder
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                files:
+                  type: array
+                  items:
+                    type: object
+                    required: [name]
+                    properties:
+                      name: { type: string }
+                      kind: { type: string, enum: [poster, preview, background] }
+      responses:
+        "200":
+          description: Result of the import
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  imported: { type: array, items: { type: object } }
+                  rejected:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        reason: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/titles/{id}/download:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    post:
+      summary: Queues every video of the title for storing locally (and queues the failed ones again)
+      responses:
+        "204": { description: Queued }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Cancels the downloading of the title and deletes its stored video files
+      responses:
+        "204": { description: Cancelled and deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/config:
+    get:
+      summary: Application settings (limits, timeouts, importer and downloader parameters; no secrets) with defaults and what the running server uses
+      responses:
+        "200": { description: "items[] (key, group, label, kind, hot, value, default, running, saved, pending), restart_needed, can_restart" }
+        "401": { $ref: "#/components/responses/Error" }
+    patch:
+      summary: Saves settings (a JSON object key → value as text). All or nothing; a value equal to the default forgets the saved one. `?apply=true` also puts the hot ones into use.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: { type: string } }
+      responses:
+        "200": { description: The settings after saving }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/config/reload:
+    post:
+      summary: Reads the saved settings again and applies the hot ones; the others wait for a restart
+      responses:
+        "200": { description: The settings }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/restart:
+    post:
+      summary: Restarts the server (answers first). Use after changing settings with `pending` true and `hot` false.
+      responses:
+        "202": { description: Restarting }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/media/{file}:
+    delete:
+      summary: Deletes an unused file
+      parameters:
+        - { name: file, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+    cookie: { type: apiKey, in: cookie, name: videosat_session }
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: integer } }
+  requestBodies:
+    TitleInput:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/TitleInput" }
+  responses:
+    Error:
+      description: Chyba
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    BulkError:
+      description: Bulk insert error (nothing was written)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: { type: object }
+              conflicts: { type: array, items: { $ref: "#/components/schemas/Conflict" } }
+              errors:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    index: { type: integer }
+                    field: { type: string }
+                    message: { type: string }
+    Settings:
+      description: Settings
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              background_file: { type: string, nullable: true }
+              background_url: { type: string, nullable: true }
+              theme: { type: string, enum: [dark, light] }
+              paging: { type: string, enum: [pages, scroll] }
+    TitleDetail:
+      description: Detail titulu
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/TitleDetail" }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            fields: { type: object, additionalProperties: { type: string } }
+            existing: { type: object }
+    Conflict:
+      type: object
+      properties:
+        index: { type: integer }
+        existing: { type: object }
+    WantedInput:
+      type: object
+      required: [name, kind]
+      properties:
+        name: { type: string, description: The name to search for }
+        title: { type: string, description: "The name in the catalog (default: name)" }
+        kind: { type: string, enum: [film, series] }
+        source: { type: string, enum: [auto, dafilms, prehraj], description: "auto (default): DAFilms first, then prehraj.to" }
+        aka: { type: array, items: { type: string }, description: Other names to search for }
+        exclude: { type: array, items: { type: string }, description: Words a recording must not contain }
+        tags: { type: array, items: { type: string } }
+        lang: { type: string, description: "Audio language (default cs), - for none" }
+        desc: { type: string }
+        year: { type: integer }
+        age: { type: integer }
+        dub: { type: boolean, description: Prefer and mark as dubbed }
+        eps: { type: string, description: "Series: episode counts of the seasons (26,26) or auto (default)" }
+        min_min: { type: integer, description: "Film: the shortest recording in minutes (default 40)" }
+        link: { type: string, description: "On POST: the address of the title on themoviedb.org or csfd.cz, instead of name and kind. In the list: the page the entry was made from" }
+        tmdb: { type: integer, description: The id on themoviedb.org (set from `link`); the director, description and year are then taken by it }
+        recording: { type: string, description: "Film: the prehraj.to (or prehrajto.cz) page of the recording to take, when the site's search does not list it. The search is skipped and the recording is used whatever its length" }
+    WantedItem:
+      allOf:
+        - $ref: "#/components/schemas/WantedInput"
+        - type: object
+          properties:
+            key: { type: string }
+            status: { type: string, enum: [queued, running, paused, failed, review] }
+            detail: { type: string }
+    Tag:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        count: { type: integer }
+    TitleSummary:
+      type: object
+      required: [id, type, name]
+      properties:
+        id: { type: integer }
+        type: { type: string, enum: [film, series, video] }
+        name: { type: string }
+        year: { type: integer, nullable: true }
+        age_min: { type: integer, nullable: true }
+        audio_lang: { type: string, nullable: true }
+        is_dubbed: { type: boolean }
+        pinned: { type: boolean, description: Shown first in the catalog }
+        csfd_percent: { type: integer, nullable: true }
+        runtime_min: { type: integer, nullable: true }
+        season_count: { type: integer }
+        episode_count: { type: integer }
+        poster_url: { type: string, nullable: true }
+        preview_url: { type: string, nullable: true }
+        play_url: { type: string, nullable: true, description: "Film/video: the link to play; null for a series (use /titles/{id}/random-episode)" }
+        tags: { type: array, items: { type: string } }
+    Episode:
+      type: object
+      required: [id, number, url, missing]
+      properties:
+        id: { type: integer }
+        number: { type: integer }
+        name: { type: string, nullable: true }
+        url: { type: string, nullable: true, description: "null: the episode is known by its name only, there is no recording yet (shown grey, skipped by the next-episode and the random play)" }
+        missing: { type: boolean, description: "true when url is null" }
+        runtime_min: { type: integer, nullable: true }
+        resolution: { type: integer, nullable: true, description: "The height of the picture of the recording in pixels (480, 720, 1080…), null = not known; forgotten when the url changes" }
+        poster_file: { type: string, nullable: true }
+        poster_url: { type: string, nullable: true }
+        preview_file: { type: string, nullable: true }
+        preview_url: { type: string, nullable: true }
+    Season:
+      type: object
+      required: [id, number]
+      properties:
+        id: { type: integer }
+        number: { type: integer }
+        name: { type: string, nullable: true }
+        episodes: { type: array, items: { $ref: "#/components/schemas/Episode" } }
+    TitleDetail:
+      allOf:
+        - $ref: "#/components/schemas/TitleSummary"
+        - type: object
+          properties:
+            original_name: { type: string, nullable: true }
+            description: { type: string, nullable: true }
+            subtitle_langs: { type: array, items: { type: string } }
+            url: { type: string, nullable: true }
+            resolution: { type: integer, nullable: true, description: "Film/video: the height of the picture of the recording in pixels (480, 720, 1080…), null = not known" }
+            source: { type: string, enum: [prehrajto, dafilms, other] }
+            csfd_url: { type: string, nullable: true }
+            poster_file: { type: string, nullable: true }
+            preview_file: { type: string, nullable: true }
+            collections: { type: array, items: { type: string } }
+            director: { type: string, nullable: true }
+            country: { type: string, nullable: true, description: The country of origin as a name (Česko, USA); several separated by commas }
+            seen: { type: boolean, description: Seen already (watched to the end or marked by hand) }
+            last_episode_id: { type: integer, nullable: true, description: The episode of a series played last (set by playing on the pages and by random-episode) }
+            seasons: { type: array, items: { $ref: "#/components/schemas/Season" } }
+    TitleInput:
+      type: object
+      properties:
+        type: { type: string, enum: [film, series, video] }
+        name: { type: string }
+        original_name: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        year: { type: integer, nullable: true }
+        age_min: { type: integer, nullable: true }
+        audio_lang: { type: string, nullable: true }
+        is_dubbed: { type: boolean }
+        pinned: { type: boolean }
+        subtitle_langs: { type: array, items: { type: string } }
+        url: { type: string, nullable: true }
+        runtime_min: { type: integer, nullable: true }
+        resolution: { type: integer, nullable: true, description: "Film/video: the height of the picture of the recording in pixels" }
+        csfd_percent: { type: integer, nullable: true }
+        csfd_url: { type: string, nullable: true }
+        poster_file: { type: string, nullable: true }
+        preview_file: { type: string, nullable: true }
+        collections: { type: array, items: { type: string } }
+        director: { type: string, nullable: true }
+        country: { type: string, nullable: true, description: The country of origin as a name (Česko, USA); several separated by commas }
+        tags: { type: array, items: { type: string } }
+        seasons: { type: array, items: { $ref: "#/components/schemas/SeasonInput" } }
+    SeasonInput:
+      type: object
+      properties:
+        number: { type: integer, nullable: true }
+        name: { type: string, nullable: true }
+        episodes: { type: array, items: { $ref: "#/components/schemas/EpisodeInput" } }
+    EpisodeInput:
+      type: object
+      description: "An empty or missing url makes an episode known by its name only (grey, nothing to play); setting the url later fills it in."
+      properties:
+        number: { type: integer, nullable: true }
+        name: { type: string, nullable: true }
+        url: { type: string }
+        runtime_min: { type: integer, nullable: true }
+        resolution: { type: integer, nullable: true, description: "The height of the picture of the recording in pixels" }
+        poster_file: { type: string, nullable: true, description: "Image of the episode (otherwise the series image is used)" }
+        preview_file: { type: string, nullable: true, description: "GIF preview of the episode" }
+    MediaFile:
+      type: object
+      properties:
+        file: { type: string }
+        kind: { type: string, enum: [poster, preview, background] }
+        bytes: { type: integer }
+        width: { type: integer }
+        height: { type: integer }
+        url: { type: string }
+        used_by: { type: array, items: { type: object } }
+    FilterFacet:
+      type: object
+      properties:
+        value: { type: string }
+        count: { type: integer }

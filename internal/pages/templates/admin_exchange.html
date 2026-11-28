@@ -1,0 +1,16 @@
+{{define "content"}}<h1>Export a import katalogu</h1>
+<p class="hint">Katalog (<b>{{.Count}}</b> titulů) se uloží do jednoho souboru: názvy, popisy, hodnocení, štítky, kolekce, řady a díly a odkazy na zdroje. Nejsou v něm obrázky (doplní je Aktualizovat), nastavení, PIN, rozkoukané ani zhlédnuté ani stažená videa.</p>
+
+<h2>Export</h2>
+<form method="post" action="/admin/data/export">{{template "csrf" .CSRF}}
+<label class="field"><span class="label">Heslo pro odkazy na zdroje (volitelné)</span><input type="password" name="passphrase" autocomplete="new-password"></label>
+<label class="field"><span class="label">Heslo znovu</span><input type="password" name="passphrase2" autocomplete="new-password"></label>
+<ul class="hint"><li>Když heslo zadáš, zašifrují se jen odkazy na zdroje. Zbytek souboru zůstane čitelný.</li><li>Bez hesla jsou odkazy v souboru vidět. Zapomenuté heslo se nedá obnovit.</li></ul>
+<div class="actions"><button class="btn primary" type="submit">Stáhnout export</button></div></form>
+
+<h2>Import</h2>
+<form method="post" action="/admin/data/import" enctype="multipart/form-data">{{template "csrf" .CSRF}}
+<label class="field"><span class="label">Soubor s katalogem (.jsonl)</span><input type="file" name="file" accept=".jsonl,.json,.txt,application/x-ndjson,application/json" required></label>
+<label class="field"><span class="label">Heslo (jen když jsou odkazy v souboru zašifrované)</span><input type="password" name="passphrase" autocomplete="off"></label>
+<ul class="hint"><li>Nic se hned nezapíše. Napřed uvidíš, co se přidá a co se liší od tvého katalogu.</li><li>Nic se nemaže: co v souboru není, v katalogu zůstane.</li></ul>
+<div class="actions"><button class="btn primary" type="submit">Zkontrolovat soubor</button><a class="btn" href="/admin/titles">Zpět na tituly</a></div></form>{{end}}

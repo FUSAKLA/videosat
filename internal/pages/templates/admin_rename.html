@@ -1,0 +1,5 @@
+{{define "content"}}<h1>Přejmenovat {{.Label}}</h1>
+<form method="post" action="/admin/rename">{{template "csrf" .CSRF}}<input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="from" value="{{.Name}}">
+<label class="field"><span class="label">Nový název ({{.Count}} titulů)</span><input type="text" name="name" value="{{.Name}}" maxlength="100" required></label>
+<ul class="hint"><li>Přejmenuje se u všech titulů.</li><li>Pokud už {{.Label}} s tímto názvem existuje, tituly se sloučí.</li></ul>
+<div class="actions"><button class="btn primary" type="submit">Přejmenovat</button><a class="btn" href="/admin/titles">Zrušit</a></div></form>{{end}}

@@ -1,0 +1,10 @@
+{{define "content"}}<h1>Hromadné vložení epizod – kontrola</h1>
+<table class="eps"><thead><tr><th scope="col">#</th><th scope="col">Odkaz</th><th scope="col">Název</th><th scope="col">Délka</th><th scope="col">Stav</th></tr></thead><tbody>
+{{range .Rows}}<tr><td>{{.Line}}</td><td>{{.Episode.URL}}</td><td>{{deref .Episode.Name}}</td><td>{{intStr .Episode.RuntimeMin}}</td>
+<td>{{if eq .Status "ok"}}<span class="st-ok">✓ v pořádku</span>{{else}}<span class="st-bad">{{.Message}}</span>{{if .Href}} <a href="{{.Href}}">otevřít</a>{{end}}</span>{{end}}</td></tr>{{end}}</tbody></table>
+<form method="post" action="/admin/seasons/{{.SeasonID}}/episodes">{{template "csrf" .CSRF}}
+<textarea name="lines" hidden>{{.Lines}}</textarea>
+<div class="actions"><button class="btn primary" type="submit" name="step" value="save">Uložit vše</button>
+<button class="btn" type="submit" name="step" value="skip">Přeskočit duplicity</button>
+<a class="btn" href="/admin/titles/{{.TitleID}}#season-{{.SeasonID}}">Zpět</a></div></form>
+<p class="hint">„Uložit vše“ zapíše všechno, nebo nic. „Přeskočit duplicity“ zapíše ostatní řádky.</p>{{end}}

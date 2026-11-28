@@ -1,0 +1,29 @@
+{{define "content"}}<div class="qhead"><h1>Fronta</h1><div class="budget" id="budget" title="Přehraj.to pustí jen asi 5 dotazů za minutu"><span class="dim">Přehraj.to</span> <span class="dots" id="b-dots" aria-hidden="true"></span> <b id="b-text">–</b> <span class="dim" id="b-next"></span></div></div>
+{{if .CanDownload}}{{template "queuetabs" (dict "Tab" "import")}}{{end}}
+<p class="hint">Importy z karty Přidat a akce z menu v seznamu Tituly. Úspěšné úlohy samy zmizí, zůstává jen to, co čeká, běží nebo chce pozornost. Při přehrávání videa se práce pozastaví.</p>
+
+<div id="importer" data-csrf="{{.CSRF}}" data-state="/admin/importer/state.json" data-log="/admin/importer/log.json" data-retry="/admin/importer/tasks/retry" data-dismiss="/admin/importer/tasks/dismiss" data-accept="/admin/importer/tasks/accept" data-discard="/admin/importer/tasks/discard" data-pause="/admin/importer/tasks/pause" data-pick="/admin/importer/tasks/pick" data-top="/admin/importer/tasks/top">
+<div class="toolbar">
+  <span class="contents" id="filters"></span>
+  <span class="grow"></span>
+  <span class="dim" id="sel-count"></span>
+  <details class="menu"><summary class="btn small" aria-label="Akce s vybranými">Akce ▾</summary><div class="menu-body">
+  <button class="btn small" type="button" id="do-retry" disabled title="Zařadí vybrané znovu (selhané, ke kontrole i pozastavené). Import hledá znovu bez cache; titul, který minule založil a ještě nebyl odsouhlasen, smaže a naimportuje znovu.">Zkusit znovu</button>
+  <button class="btn small" type="button" id="do-accept" disabled title="Výsledek je v pořádku: úloha zmizí a to, co hlásila (chybějící nebo nepřidané díly, nahrávky jiné délky), se u titulu příště nehlásí. Titul se dál aktualizuje.">Je to OK</button>
+  <button class="btn small" type="button" id="do-top" disabled title="Posune vybrané před ostatní čekající úlohy (pozastavené zároveň obnoví)">Na začátek</button>
+  <button class="btn small" type="button" id="do-pause" disabled title="Vezme vybrané, které čekají na řadu, z fronty; do dalšího „Pokračovat“ se nezpracují">Pozastavit</button>
+  <button class="btn small danger" type="button" id="do-dismiss" disabled title="Odebere vybrané z fronty; titul v katalogu zůstane beze změny">Odebrat z fronty</button>
+  <button class="btn small danger" type="button" id="do-discard" disabled title="Vzdát import: úloha zmizí a titul, který import založil, se smaže (zamčený zůstane)">Zahodit</button>
+  </div></details>
+</div>
+<label class="check qall"><input type="checkbox" id="all" aria-label="Vybrat vše zobrazené"> vybrat vše zobrazené</label>
+<div class="qlist" id="rows"></div>
+<p class="dim" id="empty" hidden>Fronta je prázdná.</p>
+<h2>Log</h2>
+<div class="toolbar"><select id="log-range" aria-label="Období logu"><option value="5m">Posledních 5 minut</option><option value="15m" selected>Posledních 15 minut</option><option value="1h">Poslední hodina</option><option value="1d">Poslední den</option><option value="start">Od startu serveru</option></select>
+<select id="log-level" aria-label="Úroveň logu"><option value="debug">Vše (ladění)</option><option value="info" selected>Info a víc</option><option value="warn">Varování a chyby</option><option value="error">Jen chyby</option></select>
+<input type="search" id="log-q" placeholder="Hledat v logu…" aria-label="Hledat v logu"><span class="dim" id="log-count"></span></div>
+<div class="log" id="log" role="log"></div>
+<p class="dim" id="empty-log" hidden>V tomto období log nic nemá.</p>
+</div>{{end}}
+{{define "scripts"}}<script src="/js/importer.js"></script>{{end}}

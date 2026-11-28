@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagnostika</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/diag.css">
+</head>
+<body>
+<h1>Diagnostika projektoru</h1>
+<div class="cols">
+  <section><h2>Klávesy</h2><div id="keys-verdict" class="verdict">…</div><pre id="keys"></pre></section>
+  <section><h2>Ukazatel</h2><pre id="pointer"></pre><h2>Kliky</h2><pre id="clicks"></pre></section>
+  <section><h2>Plocha</h2><pre id="screen"></pre><h2>Úložiště</h2><pre id="storage"></pre></section>
+  <section><h2>Podpora funkcí</h2><pre id="features"></pre></section>
+  <section><h2>Rolování</h2><pre id="scroll"></pre><div id="tall"></div></section>
+  <section>
+    <h2>GIF a kurzor</h2>
+    <img id="gif" src="/diag/anim.gif" alt="test GIF" width="96" height="96">
+    <pre id="gif-info"></pre>
+    <div id="cursor-box" class="box">kurzor</div>
+  </section>
+  <section>
+    <h2>Velikost cílů</h2>
+    <div id="targets" class="targets"></div>
+    <pre id="targets-info"></pre>
+  </section>
+  <section>
+    <h2>Navigace</h2>
+    <a id="nav" class="btn" href="/diag.html?step=2">Test navigace</a>
+    <pre id="nav-info"></pre>
+    <a class="btn" href="/">◀ Katalog</a>
+  </section>
+</div>
+<script src="/diag/diag.js"></script>
+</body>
+</html>

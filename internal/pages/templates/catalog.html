@@ -1,0 +1,31 @@
+{{define "head"}}<header class="head">
+<div class="bar">{{if .Collection}}<div class="group"><a class="btn back" href="{{.CollBack}}">Zpět</a><h1 class="coll-title">{{.Collection}}</h1></div>{{end}}{{template "search" .}}
+<div class="group"><span class="count">{{.Count}}</span><div class="seg">{{range .Views}}{{template "btn" .}}{{end}}</div>{{template "adminlink" .}}</div>
+</div>
+<div class="bar chips-bar" data-active="{{.Active}}" data-found="{{.Found}}" data-of="{{.Of}}"><div class="group">{{template "btn" .Reset}}{{range .Durs}}{{template "btn" .}}{{end}}<span class="sep"></span><div class="tag-chips">{{range .TagChips}}{{template "btn" .}}{{end}}</div>{{if .HasMoreTags}}{{template "btn" .MoreTags}}{{end}}</div></div>
+{{if .Fuzzy}}<p class="fuzzy-note" role="status">Nic přesně nenalezeno, ukazuji podobné.</p>{{end}}
+</header>{{end}}
+{{define "main"}}{{if .Message}}<main class="state"><p>{{.Message}}</p>{{with .MessageBtn}}{{template "btn" .}}{{end}}</main>
+{{else if .List}}<div class="li-head" aria-hidden="true"><span></span><span>Název</span><span>Typ</span><span>Rozsah</span><span>Jazyk</span><span>ČSFD</span><span>Průběh</span><span></span></div>
+<main class="list clist {{.GridClass}}">
+{{range .Tiles}}<div class="li"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
+<a class="card-link" href="{{.Detail}}"{{if .External}} rel="noopener noreferrer"{{end}} aria-label="{{if .External}}Přehrát {{end}}{{.Name}}"></a>
+<div class="li-box"><div class="li-thumb{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}</div>
+<span class="li-name">{{if .Pinned}}{{template "pin"}}{{end}}{{.Name}}</span>{{if .Seen}}{{template "seenico"}}{{end}}
+<span class="li-col">{{.Type}}</span><span class="li-col">{{.Range}}</span><span class="li-col">{{if .Lang}}{{.Lang}}{{else}}–{{end}}</span>
+<span class="li-col li-score">{{with .Badge}}<span title="{{.Text}}">{{.Short}}</span>{{end}}</span>
+<span class="li-prog">{{if .Watch}}<progress class="watch" max="100" value="{{.Watch}}" aria-label="Zhlédnuto {{.Watch}} %"></progress><span>{{.Watch}} %</span>{{end}}</span>
+{{if .External}}<span class="tile-play is-indicator">{{template "play"}}</span>{{else if .Play}}<a class="tile-play" href="{{.Play}}" rel="noopener noreferrer" aria-label="{{.PlayLabel}}">{{template "play"}}</a>{{else}}<span class="tile-play is-indicator" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path></svg></span>{{end}}</div>
+</div>
+{{end}}</main>
+{{else}}<main class="grid {{.GridClass}}">
+{{range .Tiles}}<div class="cell{{if .Stack}} stack{{if .Poster}} has-img{{end}}{{end}}"{{if .Preview}} data-preview="{{.Preview}}" data-poster="{{.Poster}}"{{end}}>
+<a class="card-link" href="{{.Detail}}"{{if .External}} rel="noopener noreferrer"{{end}} aria-label="{{if .External}}Přehrát {{end}}{{.Name}}"></a>
+{{if and .Stack .Poster}}<span class="layer l1" aria-hidden="true"><img src="{{.Poster}}" alt="" loading="lazy" decoding="async"></span><span class="layer l2" aria-hidden="true"><img src="{{.Poster}}" alt="" loading="lazy" decoding="async"></span>{{end}}
+<div class="card{{if not .Poster}} no-img {{.Color}}{{end}}">{{if .Poster}}<img src="{{.Poster}}" alt="" loading="lazy" decoding="async">{{end}}{{if .Seen}}{{template "seenico"}}{{end}}{{if .Strip}}<div class="strip">{{template "ticon" .Icon}}<b>{{.Strip}}</b>{{if .StripInfo}}<span>· {{.StripInfo}}</span>{{end}}</div>{{end}}{{if .Watch}}<progress class="watch" max="100" value="{{.Watch}}" aria-label="Zhlédnuto {{.Watch}} %"></progress>{{end}}</div>
+<div class="cap"><div class="name">{{if .Pinned}}{{template "pin"}}{{end}}{{.Name}}</div><div class="meta">{{if .Sub}}{{.Sub}}{{else}}&nbsp;{{end}}</div></div>
+{{if .Play}}<a class="tile-play" href="{{.Play}}" rel="noopener noreferrer" aria-label="{{.PlayLabel}}">{{template "play"}}</a>{{end}}
+</div>
+{{end}}</main>
+{{end}}{{end}}
+{{define "footer"}}{{if not .Pager.Off}}<footer>{{template "pager" .Pager}}</footer>{{end}}{{end}}
