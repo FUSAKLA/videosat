@@ -707,3 +707,41 @@ func TestPlayOfAFilmAndOfASeriesContinuesWhereTheViewerStopped(t *testing.T) {
 	assert.Equal(t, "/watch?e=2", player(tile), "and an episode in the middle is continued")
 	assert.Contains(t, e.get("/watch?e=2").Body.String(), `data-start="300"`)
 }
+
+func setupPost(e *env, f url.Values, headers map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", "/admin/setup", strings.NewReader(f.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for k, v := range headers {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	return w
+}
+
+// A page of another site must not be able to choose the PIN of a fresh installation: the setup needs no cookie, so it checks where
+// the request comes from.
+func TestSetupRefusesAPostFromAnotherSite(t *testing.T) {
+	e := newEnvFull(t, nil, nil, "", "")
+	form := url.Values{"pin": {"abcdef"}, "again": {"abcdef"}}
+	for name, h := range map[string]map[string]string{
+		"another origin":       {"Origin": "http://evil.example"},
+		"a sandboxed page":     {"Origin": "null"},
+		"a cross-site request": {"Sec-Fetch-Site": "cross-site"},
+	} {
+		assert.Equal(t, 403, setupPost(e, form, h).Code, name)
+	}
+	assert.Equal(t, 200, e.get("/admin/setup").Code, "the setup is still open after the refused attempts")
+
+	assert.Equal(t, 200, setupPost(e, form, map[string]string{"Origin": "http://example.com"}).Code, "the form of this server (the test host is example.com)")
+}
+
+// A PIN that could not be saved must not become the PIN: the owner can try again, and a restart does not lose a PIN that was accepted.
+func TestSetupKeepsTheDoorOpenWhenThePINCannotBeSaved(t *testing.T) {
+	e := newEnvFull(t, nil, nil, "", "")
+	require.NoError(t, e.store.Close())
+	w := setupPost(e, url.Values{"pin": {"abcdef"}, "again": {"abcdef"}}, nil)
+	assert.Equal(t, 500, w.Code)
+	assert.Equal(t, 200, e.get("/admin/setup").Code, "the setup is still offered, the PIN was not taken")
+	assert.Equal(t, "/admin/setup", e.get("/admin/titles").Header().Get("Location"))
+}

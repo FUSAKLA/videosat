@@ -1,8 +1,11 @@
 package pages
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"videosat/internal/auth"
 	"videosat/internal/db"
@@ -27,8 +30,38 @@ func (p *Pages) setupPage(w http.ResponseWriter, r *http.Request) {
 	p.render(w, http.StatusOK, "admin_setup.html", p.setupData(""))
 }
 
+// sameOrigin tells whether a request that changes something comes from a page of this server. The setup needs no cookie, so
+// SameSite cannot protect it: without this check a page of another site could post the form to a fresh installation and choose its
+// PIN. A browser sends Origin with a cross-site POST (it is "null" from a sandboxed page, which is refused too); a tool such as
+// curl sends neither header and is let through.
+func sameOrigin(r *http.Request) bool {
+	if o := r.Header.Get("Origin"); o != "" {
+		u, err := url.Parse(o)
+		return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+	}
+	return r.Header.Get("Sec-Fetch-Site") != "cross-site"
+}
+
+// claimSetup saves the first PIN and only then makes it the PIN of the administration, one caller at a time: a failed save leaves
+// the setup open for another try, and the PIN that was saved is the one that is used.
+func (p *Pages) claimSetup(ctx context.Context, hash string) error {
+	p.setupMu.Lock()
+	defer p.setupMu.Unlock()
+	if !p.Auth.SetupNeeded() {
+		return auth.ErrAlreadySetup
+	}
+	if err := p.Store.SetSetting(ctx, db.SettingPINHash, hash); err != nil {
+		return err
+	}
+	return p.Auth.Setup(hash)
+}
+
 // setupSubmit sets the first PIN (the first caller wins), logs in and, when there is no API token, generates one and shows it once.
 func (p *Pages) setupSubmit(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r) {
+		http.Error(w, "Požadavek nepřišel z této stránky.", http.StatusForbidden)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Neplatný požadavek.", http.StatusBadRequest)
@@ -52,11 +85,10 @@ func (p *Pages) setupSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Interní chyba serveru.", http.StatusInternalServerError)
 		return
 	}
-	if err := p.Auth.Setup(h); errors.Is(err, auth.ErrAlreadySetup) {
+	if err := p.claimSetup(r.Context(), h); errors.Is(err, auth.ErrAlreadySetup) {
 		http.Redirect(w, r, "/admin/login", http.StatusSeeOther) // someone was faster
 		return
-	}
-	if err := p.Store.SetSetting(r.Context(), db.SettingPINHash, h); err != nil {
+	} else if err != nil {
 		p.Log.Error("setup: saving the PIN", "error", err)
 		http.Error(w, "Interní chyba serveru.", http.StatusInternalServerError)
 		return

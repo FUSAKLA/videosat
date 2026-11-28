@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"videosat/internal/auth"
 	"videosat/internal/catalog"
@@ -94,6 +95,8 @@ type Pages struct {
 	tmpl map[string]*template.Template
 	// imports holds the files of the catalog import between the upload and the confirmation.
 	imports exchangeStore
+	// setupMu serializes the first-visit setup of the PIN (see claimSetup).
+	setupMu sync.Mutex
 }
 
 // videosStored reports whether stored videos can be played; videosOn whether the downloading is on (the administration offers it).
