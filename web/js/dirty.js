@@ -1,14 +1,19 @@
 // Title form: the episodes of a season are saved with one button, so mark rows with unsaved changes and warn before leaving the page.
 (function () {
   'use strict';
-  var dirty = false;
+  // the forms (one per season) with unsaved changes: saving one season must not hide the edits of another from the warning
+  var dirtyForms = [];
+  function markDirty(el) {
+    var f = el.closest ? el.closest('form') : null;
+    if (f && dirtyForms.indexOf(f) < 0) dirtyForms.push(f);
+  }
   var forms = [].map.call(document.querySelectorAll('table.eps'), function (t) { return t.closest('form'); });
   function rowOf(el) { while (el && el.tagName !== 'TR') el = el.parentNode; return el; }
   [].forEach.call(document.querySelectorAll('table.eps input, table.eps select'), function (el) {
     el.addEventListener('input', function () {
       var tr = rowOf(el);
       if (tr) tr.classList.add('dirty');
-      dirty = true;
+      markDirty(el);
     });
   });
   // the picker of an episode image builds its list of pictures when it is first opened (they are in a <template> once, not in every
@@ -40,7 +45,7 @@
       r.addEventListener('change', function () {
         showChosen(box, r);
         var tr = rowOf(box); if (tr) tr.classList.add('dirty');
-        dirty = true;
+        markDirty(box);
       });
     });
     if (!found) nr.checked = true;
@@ -52,8 +57,14 @@
   // the season of the address (what was just saved) is open, the others stay closed
   var wanted = location.hash && document.getElementById(location.hash.slice(1));
   if (wanted && wanted.tagName === 'DETAILS') { wanted.open = true; wanted.scrollIntoView(); }
-  [].forEach.call(forms, function (f) { f.addEventListener('submit', function () { dirty = false; }); });
+  // the form that is saved is clean; the page still warns when another form has changes (the save navigates away from them)
+  [].forEach.call(forms, function (f) {
+    f.addEventListener('submit', function () {
+      var i = dirtyForms.indexOf(f);
+      if (i >= 0) dirtyForms.splice(i, 1);
+    });
+  });
   window.addEventListener('beforeunload', function (ev) {
-    if (dirty) { ev.preventDefault(); ev.returnValue = ''; }
+    if (dirtyForms.length) { ev.preventDefault(); ev.returnValue = ''; }
   });
 })();

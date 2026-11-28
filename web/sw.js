@@ -21,7 +21,12 @@ self.addEventListener('fetch', function (e) {
   if (req.method !== 'GET' || url.origin !== self.location.origin) { return; }
   if (isStatic(url)) { // from the server (so a changed file is never one reload late), the cache only when the server is not reachable
     e.respondWith(caches.open(CACHE).then(function (cache) {
-      return fetch(req).then(function (res) { if (res.ok) { cache.put(req, res.clone()); } return res; })
+      return fetch(req).then(function (res) {
+        // the write is part of the event, so the browser does not stop the worker before it is done; a failing cache never
+        // replaces the answer of the server
+        if (res.ok) { e.waitUntil(cache.put(req, res.clone()).catch(function () {})); }
+        return res;
+      })
         .catch(function () { return cache.match(req).then(function (hit) { return hit || Response.error(); }); });
     }));
   } else if (req.mode === 'navigate') {
