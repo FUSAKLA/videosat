@@ -21,6 +21,7 @@ test:
 	go vet ./...
 	@test -z "$$(gofmt -l .)" || (gofmt -l . && echo "gofmt: unformatted files" && exit 1)
 	go test ./...
+	bash deploy/deploy_test.sh
 
 build:
 	mkdir -p dist
