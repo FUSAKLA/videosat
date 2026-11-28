@@ -52,12 +52,25 @@ func (s *Resolver) get(ctx context.Context, u string, rangeFrom int64) (*http.Re
 // defaultClient reads pages: it gives up after a while and follows https redirects only.
 var defaultClient = &http.Client{Timeout: 30 * time.Second, CheckRedirect: httpsOnly}
 
-func httpsOnly(req *http.Request, _ []*http.Request) error {
+// httpsOnly refuses a redirect to a plain http address, to an IP address or localhost (the same hosts ExtractSource refuses, so a
+// source cannot send the download to the local network by a redirect), and a chain of more than 10 redirects (a custom
+// CheckRedirect must stop it itself).
+func httpsOnly(req *http.Request, via []*http.Request) error {
 	if req.URL.Scheme != "https" {
 		return errors.New("redirect to a non-https address")
 	}
+	if isIP(req.URL.Hostname()) {
+		return errors.New("redirect to an IP address or localhost")
+	}
+	if len(via) >= 10 {
+		return errors.New("too many redirects")
+	}
 	return nil
 }
+
+// pageTimeout bounds reading the page of a recording. The downloader's client has no overall timeout (a film takes long to
+// transfer), so the page gets its own.
+var pageTimeout = 30 * time.Second
 
 // Source reads the page of the recording and returns the address of the best video the player plays.
 func (s *Resolver) Source(ctx context.Context, page string) (string, error) {
@@ -65,6 +78,8 @@ func (s *Resolver) Source(ctx context.Context, page string) (string, error) {
 	if err != nil || u.Scheme != "https" || !s.allowedHost(u.Hostname()) {
 		return "", permanent{fmt.Errorf("the address %q is not on a supported site", page)}
 	}
+	ctx, cancel := context.WithTimeout(ctx, pageTimeout)
+	defer cancel()
 	resp, err := s.get(ctx, page, 0)
 	if err != nil {
 		return "", fmt.Errorf("loading the page: %w", err)
