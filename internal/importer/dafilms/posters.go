@@ -35,20 +35,23 @@ func shrinkPoster(data []byte) ([]byte, error) {
 		}
 		dst = boxResize(src, nw, nh)
 	}
-	for q := 85; q >= 40; q -= 10 {
+	for i, q := range posterQualities {
 		var buf bytes.Buffer
 		if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: q}); err != nil {
 			return nil, err
 		}
-		if buf.Len() <= maxPosterBytes || q <= 40 {
-			if buf.Len() > maxPosterBytes {
-				return nil, fmt.Errorf("the image is still %d kB at the lowest quality", buf.Len()/1024)
-			}
+		if buf.Len() <= maxPosterBytes {
 			return buf.Bytes(), nil
 		}
+		if i == len(posterQualities)-1 {
+			return nil, fmt.Errorf("the image is still %d kB at the lowest quality", buf.Len()/1024)
+		}
 	}
-	return nil, fmt.Errorf("unreachable")
+	return nil, fmt.Errorf("no JPEG quality to try")
 }
+
+// posterQualities are the JPEG qualities tried one after another until the poster fits; the last one is the lowest that is used.
+var posterQualities = []int{85, 75, 65, 55, 45, 40}
 
 // boxResize shrinks by the average of all source pixels in the corresponding rectangle.
 func boxResize(src image.Image, nw, nh int) image.Image {
