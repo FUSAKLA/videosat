@@ -408,6 +408,9 @@ func (p *Pages) continueEpisode(r *http.Request, it *catalog.Item, band uint8, f
 	return eps[0].ID
 }
 
+// probeHeader is sent by web/js/takeover.js with its request of a play link: the answer then never counts the play or leaves the site.
+const probeHeader = "X-Videosat-Probe"
+
 // playPage counts a play and sends the viewer to the video: the catalog's player when the video is stored locally
 // or can be streamed (unless ?orig=1 asks for the original), otherwise the original site.
 // An episode is ?e=, a film / video ?t=.
@@ -455,6 +458,13 @@ func (p *Pages) playPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	viaPlayer := r.URL.Query().Get("orig") == "" && p.playable(r, titleID, episodeID, target)
+	if !viaPlayer && r.Header.Get(probeHeader) != "" {
+		// the script that opens the player inside the page only asks whether there is a player for this link; there is none, so
+		// it opens the link itself. Counting the play here as well would count one click twice.
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if !viaPlayer { // the original site: there is nothing to measure the playing by, so it counts at once
 		if err := mark(); err != nil {
 			p.Log.Warn("mark played", "url", r.URL.RawQuery, "error", err) // playing matters more than the mark

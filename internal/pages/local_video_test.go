@@ -745,3 +745,50 @@ func TestSetupKeepsTheDoorOpenWhenThePINCannotBeSaved(t *testing.T) {
 	assert.Equal(t, 200, e.get("/admin/setup").Code, "the setup is still offered, the PIN was not taken")
 	assert.Equal(t, "/admin/setup", e.get("/admin/titles").Header().Get("Location"))
 }
+
+func playWith(e *env, path string, headers map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("GET", path, nil)
+	for k, v := range headers {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	return w
+}
+
+func playCount(t *testing.T, e *env, id int64) int {
+	t.Helper()
+	ti, err := e.store.GetTitle(context.Background(), id)
+	require.NoError(t, err)
+	return ti.PlayCount
+}
+
+// web/js/takeover.js asks /play whether the link has a player before it opens it in the page. For a link without one (a site that
+// cannot be streamed) the answer must not count the play: the script then opens the link itself, and that is the one that counts.
+func TestPlayProbeOfALinkWithoutAPlayerCountsNothing(t *testing.T) {
+	e := newEnvWith(t, nil, &fakeStreamer{host: "https://prehraj.to/"})
+	e.seed(film("Alfa", "https://prehraj.to/alfa", 80), film("Beta", "https://dafilms.cz/beta", 80))
+	var alfa, beta int64
+	for _, it := range e.srv.Catalog().Snapshot().List(catalogQuery()) {
+		if it.Name == "Alfa" {
+			alfa = it.ID
+		} else {
+			beta = it.ID
+		}
+	}
+	probe := map[string]string{"X-Videosat-Probe": "1"}
+
+	w := playWith(e, "/play?t="+itoa(beta), probe)
+	assert.Equal(t, 204, w.Code, "no player for this link")
+	assert.Empty(t, w.Header().Get("Location"), "and the probe does not follow the link to the other site")
+	assert.Equal(t, 0, playCount(t, e, beta), "the probe counted nothing")
+
+	assert.Equal(t, 302, playWith(e, "/play?t="+itoa(beta), nil).Code, "the click that follows opens the link")
+	assert.Equal(t, 1, playCount(t, e, beta), "and counts the play once")
+
+	// a link with a player: the probe is sent to the player like any request, and the play is counted there, not here
+	w = playWith(e, "/play?t="+itoa(alfa), probe)
+	assert.Equal(t, 302, w.Code)
+	assert.Equal(t, "/watch?t="+itoa(alfa), w.Header().Get("Location"))
+	assert.Equal(t, 0, playCount(t, e, alfa), "in the player a play counts after enough of it was played")
+}

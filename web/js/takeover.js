@@ -27,7 +27,9 @@
     document.body.appendChild(holder);
     try { var p = holder.requestFullscreen(); if (p && p.catch) p.catch(function () {}); } catch (e) { /* refused */ }
 
-    fetch(href, { credentials: 'same-origin', headers: { 'Accept': 'text/html' } }).then(function (r) {
+    // the probe header makes the server answer 204 (and count nothing) when the link has no player, so the fallback below, which opens
+    // the link, is the only request that counts the play
+    fetch(href, { credentials: 'same-origin', headers: { 'Accept': 'text/html', 'X-Videosat-Probe': '1' } }).then(function (r) {
       var u = new URL(r.url, window.location.href);
       if (!r.ok || u.origin !== window.location.origin || u.pathname !== '/watch') throw new Error('not a player page');
       return r.text().then(function (html) { return { url: u, doc: new DOMParser().parseFromString(html, 'text/html') }; });
