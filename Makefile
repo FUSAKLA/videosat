@@ -49,10 +49,10 @@ run:
 
 test-on-pi:
 	@test -n "$(HOST)" || (echo "usage: make test-on-pi HOST=pi@address" && exit 1)
-	mkdir -p dist/tests
+	rm -rf dist/tests && mkdir -p dist/tests
 	for pkg in $$(go list ./...); do \
 	  name=$$(echo $$pkg | tr '/' '_'); \
-	  CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -o dist/tests/$$name.test $$pkg 2>/dev/null || true; \
+	  CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -o dist/tests/$$name.test $$pkg || exit 1; \
 	done
 	rsync -a dist/tests/ $(HOST):/tmp/videosat-tests/
 	ssh $(HOST) 'for t in /tmp/videosat-tests/*.test; do echo "== $$t"; (cd /tmp/videosat-tests && $$t) || exit 1; done'
