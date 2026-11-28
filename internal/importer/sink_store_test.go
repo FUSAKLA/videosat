@@ -204,3 +204,50 @@ func TestStoreSinkSwitchesTheLinksOfAFilmAndOfAnEpisode(t *testing.T) {
 	assert.Equal(t, "https://prehraj.to/e/dddddddddddd", ser.Seasons[0].Episodes[0].URL)
 	assert.ErrorIs(t, e.sink.SetEpisodeURL(ctx, sid, 99999, "https://prehraj.to/e/x"), db.ErrNotFound)
 }
+
+// The height is read from a recording page, which takes a while. When the film got another recording meanwhile, the height belongs
+// to the old one and must not be noted for the new one: it would be wrong, and the field would not be empty to be made right.
+func TestResolutionIsNotNotedForAnotherRecording(t *testing.T) {
+	e, ctx := newStoreEnv(t), context.Background()
+	old, fresh := "https://prehraj.to/old/aaaaaaaaaaaaaaaa", "https://prehraj.to/new/bbbbbbbbbbbbbbbb"
+	id, err := e.store.CreateTitle(ctx, model.TitleInput{Type: model.TypeFilm, Name: "Film", URL: &old})
+	require.NoError(t, err)
+
+	// the link is changed while the height of the old one is being fetched
+	require.NoError(t, e.store.ModifyTitle(ctx, id, func(_ model.Title, in *model.TitleInput) bool { in.URL = &fresh; return true }))
+	require.NoError(t, e.sink.SetTitleResolution(ctx, id, old, 480))
+	got, err := e.store.GetTitle(ctx, id)
+	require.NoError(t, err)
+	assert.Nil(t, got.Resolution, "the height of the old recording is not noted for the new one")
+
+	require.NoError(t, e.sink.SetTitleResolution(ctx, id, fresh, 1080))
+	got, _ = e.store.GetTitle(ctx, id)
+	require.NotNil(t, got.Resolution)
+	assert.Equal(t, 1080, *got.Resolution, "the height of the current recording is")
+	require.NoError(t, e.sink.SetTitleResolution(ctx, id, fresh, 720))
+	got, _ = e.store.GetTitle(ctx, id)
+	assert.Equal(t, 1080, *got.Resolution, "a noted height is never changed")
+}
+
+func TestEpisodeResolutionIsNotNotedForAnotherRecording(t *testing.T) {
+	e, ctx := newStoreEnv(t), context.Background()
+	one := 1
+	old, fresh := "https://prehraj.to/old/aaaaaaaaaaaaaaaa", "https://prehraj.to/new/bbbbbbbbbbbbbbbb"
+	id, err := e.store.CreateTitle(ctx, model.TitleInput{Type: model.TypeSeries, Name: "Seriál", Seasons: []model.SeasonInput{
+		{Number: &one, Episodes: []model.EpisodeInput{{URL: old}}}}})
+	require.NoError(t, err)
+	got, err := e.store.GetTitle(ctx, id)
+	require.NoError(t, err)
+	ep := got.Seasons[0].Episodes[0].ID
+
+	require.NoError(t, e.store.ModifyEpisode(ctx, ep, func(_ model.Episode, in *model.EpisodeInput) bool { in.URL = fresh; return true }))
+	require.NoError(t, e.sink.SetEpisodeResolution(ctx, ep, old, 480))
+	cur, err := e.store.GetEpisode(ctx, ep)
+	require.NoError(t, err)
+	assert.Nil(t, cur.Resolution, "not noted for the new recording")
+
+	require.NoError(t, e.sink.SetEpisodeResolution(ctx, ep, fresh, 1080))
+	cur, _ = e.store.GetEpisode(ctx, ep)
+	require.NotNil(t, cur.Resolution)
+	assert.Equal(t, 1080, *cur.Resolution)
+}

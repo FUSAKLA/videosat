@@ -55,6 +55,11 @@ func (s *Service) refreshStoredPreviews(ctx context.Context, scope []model.Title
 		if ctx.Err() != nil {
 			return
 		}
+		// todo comes from the titles as they were when the rescan started; the images of the same run (from prehraj.to) or the
+		// owner may have given the title a preview since, and that one is not to be replaced
+		if s.hasPreviewNow(ctx, g.t.ID, g.episode) {
+			continue
+		}
 		paths := s.frames(ctx, g.t, g.episode)
 		if len(paths) < 2 {
 			continue
@@ -73,6 +78,10 @@ func (s *Service) refreshStoredPreviews(ctx context.Context, scope []model.Title
 			s.log.Warnf("rescan: preview of %q: the picture was not accepted", g.name)
 			continue
 		}
+		if s.hasPreviewNow(ctx, g.t.ID, g.episode) { // one appeared while this one was made: the new file is not used
+			store.DropMedia(ctx, file)
+			continue
+		}
 		if g.episode == 0 {
 			err = store.SetTitleImages(ctx, g.t.ID, "", file)
 		} else {
@@ -87,4 +96,28 @@ func (s *Service) refreshStoredPreviews(ctx context.Context, scope []model.Title
 	if made > 0 {
 		s.log.Infof("rescan: %d previews made from stored videos", made)
 	}
+}
+
+// hasPreviewNow reads the title again and tells whether the title (episodeID 0) or the episode has a preview now.
+func (s *Service) hasPreviewNow(ctx context.Context, titleID, episodeID int64) bool {
+	cur, err := s.p.sink.Get(ctx, titleID)
+	if err != nil {
+		return false
+	}
+	return previewSet(cur, episodeID)
+}
+
+// previewSet tells whether the title (episodeID 0) or the episode of it has a preview.
+func previewSet(t model.Title, episodeID int64) bool {
+	if episodeID == 0 {
+		return hasText(t.PreviewFile)
+	}
+	for _, se := range t.Seasons {
+		for _, e := range se.Episodes {
+			if e.ID == episodeID {
+				return hasText(e.PreviewFile)
+			}
+		}
+	}
+	return false
 }

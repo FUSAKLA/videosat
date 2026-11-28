@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1942,4 +1943,23 @@ func TestResolutionIsShownAndSurvivesSavingTheTitleForm(t *testing.T) {
 	require.Equal(t, 303, w.Code)
 	got, _ = e.store.GetTitle(context.Background(), 1)
 	assert.Nil(t, got.Resolution)
+}
+
+// The details of a series are folded by web/js/intro.js on a phone. The page itself must be sent unfolded, otherwise the tags, the links
+// and the description are out of reach when the script does not run (the style that hides them is only for the folded state).
+func TestSeriesPageIsNotFoldedWithoutTheScript(t *testing.T) {
+	e := newEnv(t)
+	e.seed(series("Seriál", ep("https://example.org/e1", 11)))
+	id := itoa(e.srv.Catalog().Snapshot().List(catalogQuery())[0].ID)
+	body := e.get("/title.html?id=" + id).Body.String()
+	require.Contains(t, body, `id="intro"`)
+	intro := body[strings.Index(body, `id="intro"`)-30 : strings.Index(body, `id="intro"`)+10]
+	assert.NotContains(t, intro, "collapsed", "folded only by the script")
+
+	js, err := os.ReadFile("../../web/js/intro.js")
+	require.NoError(t, err)
+	assert.Contains(t, string(js), "classList.add('has-toggle')")
+	css, err := os.ReadFile("../../web/css/catalog.css")
+	require.NoError(t, err)
+	assert.Contains(t, string(css), ".intro.has-toggle .intro-toggle", "the button shows only when the script runs")
 }

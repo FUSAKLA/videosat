@@ -20,7 +20,9 @@ self.addEventListener('fetch', function (e) {
   var req = e.request, url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== self.location.origin) { return; }
   if (isStatic(url)) { // from the server (so a changed file is never one reload late), the cache only when the server is not reachable
-    e.respondWith(caches.open(CACHE).then(function (cache) {
+    // storage is optional: when the cache cannot be opened (a private window, a full disk) the file still comes from the server
+    e.respondWith(caches.open(CACHE).catch(function () { return null; }).then(function (cache) {
+      if (!cache) { return fetch(req); }
       return fetch(req).then(function (res) {
         // the write is part of the event, so the browser does not stop the worker before it is done; a failing cache never
         // replaces the answer of the server
