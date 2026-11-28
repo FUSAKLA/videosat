@@ -1,49 +1,63 @@
-# Katalog – návrh
+# Videosat – návrh
 
-Aktuální stav, ne historie. Důvody nejdůležitějších rozhodnutí jsou v [DECISIONS.md](DECISIONS.md), provoz a konfigurace v [README.md](README.md), práce agenta v [SKILLS.md](SKILLS.md).
+Aktuální stav, ne historie. Důvody nejdůležitějších rozhodnutí jsou v [DECISIONS.md](DECISIONS.md), provoz a konfigurace v [docs/guide.md](docs/guide.md).
 
 ## Cíl
 
-Domácí katalog filmů, seriálů a videí (název, metadata, obrázek, odkaz na originální web) na **Raspberry Pi 3 (ARMv7, 1 GB RAM)**. Video přehrává vždy originální web (přehraj.to, DAFilms…) po kliknutí na odkaz; aplikace nic nestahuje, neproxuje ani neřeší DRM.
+Domácí **index filmů a seriálů na přehraj.to** (název, metadata, obrázek, odkaz) na **Raspberry Pi 3 (ARMv7, 1 GB RAM)**. Aplikace:
+
+1. **Indexuje automaticky.** Titul se do katalogu dostane z odkazu na ČSFD (nebo TMDB). Importér z něj vezme název, rok, popis, hodnocení a u seriálu řady a názvy dílů, najde nahrávky na přehraj.to (DAFilms je záložní zdroj), stáhne obrázky, složí GIF náhled a titul založí.
+2. **Streamuje z CDN přehraj.to, bez lokálního úložiště.** ▶ otevře vlastní přehrávač; server jen přečte stránku nahrávky a předá přehrávači podepsaný odkaz, video teče z CDN přímo do prohlížeče. Aplikace neproxuje a neřeší DRM (DAFilms zůstává na originále).
+3. **Umí vlastní video**, které na přehraj.to není: připojí se ručně a přehraje se stejným přehrávačem z disku. Volitelně se dají na disk ukládat i vybrané tituly z přehraj.to. Výchozí je nestahovat nic ([docs/video.md](docs/video.md)).
 
 Uživatelé: **dítě** vybírá v prohlížeči projektoru (kurzor šipkami dálkového ovladače, nepíše), **rodič** spravuje obsah v administraci z mobilu nebo notebooku, **agent** plní katalog přes REST API.
 
 ## Zásady
 
-- Jedna binárka (Go, bez CGO), jeden SQLite soubor, složka s médii, žádný build frontendu, žádné CDN.
-- **Server nikdy nedělá odchozí HTTP požadavky** na vlastní pěst. Výjimka je importér (`internal/importer`) a jen ten, viz DECISIONS.
-- Stránky se renderují na serveru (`html/template`). Klientský JS je jen hover náhled (`preview.js`), posun dlouhých názvů při najetí (`marquee.js`), našeptávač (`suggest.js`) a diagnostika.
+- Jedna binárka (Go, bez CGO), jeden SQLite soubor, složka s médii, žádný build frontendu, žádné CDN pro statiku.
+- **Odchozí HTTP dělá jen to, co majitel spustil nebo co je přehrání:** importér titulů (`internal/importer`: ČSFD, TMDB, přehraj.to, DAFilms), čtení stránky nahrávky při přehrání (`Streamer`), volitelný stahovač videí (`internal/videodl`) a denní kontrola odkazů. Žádné další stahování na pozadí, viz DECISIONS.
+- Stránky se renderují na serveru (`html/template`). Klientský JS je jen hover náhled (`preview.js`), posun dlouhých názvů při najetí (`marquee.js`), našeptávač (`suggest.js`), přehrávač (`player.js`) a diagnostika.
 - REST API je rozhraní pro agenta; stránky čtou stejný paměťový snímek jako API.
-- Texty v UI česky; kód, identifikátory a API anglicky. Chyby se hlásí česky, nic se nevyhazuje potichu.
+- Kód, komentáře, logy, chyby a API jsou anglicky, česky je jen text, který čte majitel v UI. Chyba z nižší vrstvy je anglická hodnota nebo typ a přeloží se až ve vrstvě stránek (viz AGENTS.md).
 - Minimum závislostí: `modernc.org/sqlite`, `golang.org/x/image`, `golang.org/x/text`, `yaml.v3`, pro testy `testify`.
 
 ## Architektura
 
 ```
-internal/config    konfigurace z prostředí
-internal/db        SQLite, migrace (0001–0005), repozitář
+cmd/videosat       program a podpříkazy (serve, backup, export, import, attach-video, …)
+internal/config    konfigurace z prostředí a seznam nastavení (fields.go)
+internal/settings  nastavení z administrace: čtení, ukládání, použití za běhu
+internal/db        SQLite, migrace, repozitář (veškeré SQL)
 internal/model     typy, validace, pásma délky
 internal/catalog   paměťový snímek: filtry, facety, řazení, hledání bez diakritiky
 internal/api       REST API, route table, openapi.yaml
-internal/pages     HTML stránky a šablony (katalog, administrace)
+internal/pages     HTML stránky a šablony (katalog, přehrávač, administrace)
 internal/media     upload a import obrázků
 internal/auth      PIN, session, token, CSRF, rate limit
-internal/importer  import titulů z DAFilms a přehraj.to (běží uvnitř serveru)
+internal/tlsutil   vlastní certifikát a jeho obnova
+internal/importer  import titulů (ČSFD, TMDB, přehraj.to, DAFilms; Firecrawl jako webové hledání), běží uvnitř serveru
+internal/tasks     fronta úloh (jedna úloha = jedna akce na jednom titulu)
+internal/videodl   stahovač a ruční připojení videí, snímky pro posuvník
+internal/playback  hlášení přehrávání (import a stahování se pozastaví)
+internal/exchange  export a import katalogu (JSONL, volitelné zašifrování odkazů)
 web/               statika (CSS, JS, diagnostika), go:embed
 ```
 
 - **Paměťový snímek.** Celý katalog (stovky až tisíce titulů) je v paměti: filtry, počty, české řazení (`collate`) a hledání. Po každém zápisu se postaví znovu a atomicky vymění; čtení nečeká na SQL. SQLite zajišťuje trvalost.
-- **SQLite:** WAL, `foreign_keys=ON`, jedno připojení (`SetMaxOpenConns(1)`), čas jako UTC ISO 8601. Migrace jsou očíslované `.sql` v embedded FS, verze v `PRAGMA user_version`, před migrací vznikne kopie `catalog.db.bak-<verze>`.
-- **32bitový ARM:** velikosti a čítače, které mohou přesáhnout 2 GB, jsou `int64`; 64bitové atomiky jen přes `atomic.Int64`; žádné `unsafe`; služba běží s `GOMEMLIMIT=200MiB`.
+- **SQLite:** WAL, `foreign_keys=ON`, jedno připojení (`SetMaxOpenConns(1)`), čas jako UTC ISO 8601. Migrace jsou očíslované `.sql` v embedded FS (`internal/db/migrations`), verze v `PRAGMA user_version`, před migrací vznikne kopie `catalog.db.bak-<verze>`.
+- **ARM:** `make deploy` nasazuje 64bitovou binárku (`make build-arm64`), pro 32bitový systém je `make build`. Na 32bitovém ARM platí: velikosti a čítače, které mohou přesáhnout 2 GB, jsou `int64`; 64bitové atomiky jen přes `atomic.Int64`; žádné `unsafe`; služba běží s `GOMEMLIMIT=200MiB`.
 
 ## Datový model
 
-`titles` (typ `film|series|video`, název, původní název, popis, rok, věk, jazyk zvuku, dabing, titulky, `url`, odvozený `source`, délka, ČSFD % a odkaz, `poster_file`, `preview_file`, `collection`, `director`, `pinned`, `last_episode_id`) → `seasons` → `episodes` (číslo, název, `url`, délka, vlastní `poster_file` a `preview_file`). Dále `tags` + `title_tags`, `media` (druh `poster|preview|background`), `settings` (motiv, pozadí, stránkování), `search_history`, `wanted` (seznam přání pro importér).
+`titles` (typ `film|series|video`, název, původní název, popis, rok, věk, jazyk zvuku, dabing, titulky, `url`, odvozený `source`, délka, `resolution` (výška obrazu nahrávky v px; u filmu na titulu, u seriálu na epizodě; `NULL` = neznámé, po změně odkazu se zapomene), ČSFD % a odkaz, `tmdb_id` a `tmdb_percent`, `director`, `country`, `poster_file`, `preview_file`, `pinned`, `seen`, `locked`, `download`, `play_count`, `last_episode_id`, `import_spec`) → `seasons` → `episodes` (číslo, název, `url`, délka, `resolution`, vlastní `poster_file` a `preview_file`).
+
+Dále `tags` + `title_tags`, `title_collections` (ručně pojmenované skupiny), `media` (druh `poster|preview|background`), `settings` (motiv, pozadí, stránkování, uložené nastavení a otisky PINu a tokenu), `search_history`, `local_videos` + `local_trash` (volitelně uložená videa), `play_position` a `watched_episodes` (pozice a zhlédnuté) a `wanted` (zůstala jen kvůli převodu ze starého seznamu přání, importy jsou úlohy).
 
 Pravidla:
-- `pinned` titly jsou v katalogu první (v pořadí řazení). `last_episode_id` si pamatuje naposledy přehraný díl seriálu: díly na stránkách vedou přes `GET /play?e=<id>` (zapíše a přesměruje na původní web), stejně tak `random-episode`. Stránka seriálu díl označí „Naposledy“ a otevře se na jeho stránce.
-- `url` je povinná u filmu a videa, zakázaná u seriálu (tam mají URL epizody). Unikátní napříč `titles.url` a `episodes.url`; duplicita vrací 409 s `existing`.
+- `pinned` tituly jsou v katalogu první. `last_episode_id` si pamatuje naposledy přehraný díl seriálu a stránka seriálu ho označí „Naposledy“.
+- `url` je povinná u filmu a videa, zakázaná u seriálu (tam mají URL epizody). Epizoda bez zdroje (známe jen její název) má v databázi zástupnou hodnotu `missing:…` a v modelu prázdnou URL. Unikátní je napříč `titles.url` a `episodes.url`; duplicita vrací 409 s `existing`.
 - `source` se odvodí z hostitele URL (`prehrajto`, `dafilms`, jinak `other`), klient ho neposílá.
+- `locked` je ruční pojistka proti importu: import a reimport na titul nesáhnou, díly se nepřejmenují a titul se nesmaže zahozením importu. Obrázky a popisné údaje se aktualizují dál.
 - Štítky: malá písmena, sloučené mezery, 1–40 znaků, max. 20 na titul.
 - Smazání titulu smaže řady, epizody a vazby štítků, **soubory médií ne** (zůstanou nepoužité a smaže je rodič).
 - **Pásma délky** (jediná definice v `model/bands.go`): `short` ≤ 30 min, `long` ≥ 31. Seriál odpovídá pásmu, pokud do něj spadá aspoň jedna epizoda.
@@ -72,11 +86,11 @@ Upload se streamuje do `media/.tmp/` s tvrdým limitem, typ a rozměry se zjist�
 
 ## Zabezpečení
 
-- Čtení je otevřené, zápis vyžaduje PIN (cookie `katalog_session`, `HttpOnly`, `SameSite=Lax`, 30 dní, session v paměti) nebo Bearer token. Porovnání v konstantním čase. Přihlášení: 5 neúspěšných pokusů za 15 min z jedné IP, pak 429.
-- CSRF: formuláře mají skrytý token `_csrf`, API s cookie vyžaduje hlavičku `X-Katalog: 1`; s Bearer tokenem ne.
-- Hlavičky: `nosniff`, `Referrer-Policy: no-referrer`, CSP `default-src 'self'; img-src 'self' data:`. Proto žádné inline skripty ani styly.
-- SQL jen s parametry, žádné cesty od klienta. Bez PINu a tokenu server nenastartuje.
-- Aplikace patří **jen do domácí sítě**, bez TLS.
+- Čtení je otevřené, zápis vyžaduje PIN (cookie `videosat_session`, `HttpOnly`, `SameSite=Lax`, 30 dní, session v paměti) nebo Bearer token. Porovnání v konstantním čase. Přihlášení: 5 neúspěšných pokusů za 15 min z jedné IP, pak 429. PIN a token jsou volitelné při startu: první návštěva `/admin` nastaví PIN (do té doby je API zavřené) a vygeneruje token. Ukládají se jen jako otisky.
+- CSRF: formuláře mají skrytý token `_csrf`, API s cookie vyžaduje hlavičku `X-Videosat: 1`; s Bearer tokenem ne.
+- Hlavičky: `nosniff`, `Referrer-Policy: no-referrer`, CSP `default-src 'self'; img-src 'self' data: https://thumb.prehrajto.cz; media-src 'self' https://*.premiumcdn.net` (obrázky z miniatur přehraj.to a video z jeho CDN). Žádné inline skripty ani styly.
+- SQL jen s parametry, žádné cesty od klienta.
+- Aplikace patří **jen do domácí sítě**. HTTPS je volitelné (vlastní certifikát, soubory certifikátu nebo Tailscale) a potřebuje ho jen instalace jako aplikace (PWA), viz příručka.
 
 ## Dětské UI (projektor)
 
@@ -96,15 +110,42 @@ Obrazovky: katalog `/` (tituly se stejnou kolekcí jsou jedna dlaždice, `/?coll
 
 ## Administrace (`/admin/`)
 
-Formuláře renderované serverem, POST s přesměrováním, funguje od šířky 360 px na mobilu. Sekce: Tituly (výběr; hromadné přidání štítku a kolekce, × na odznaku je odebere; kontrola odkazů, formulář titulu, řady a epizody, hromadné vložení epizod s náhledem), Fronta (stav zpracování, jen nehotové položky), Přidat (rychlé přidání titulů, podrobná položka a YAML), Nastavení (motiv, pozadí katalogu jako dlaždice s nahráním, stránky/posun, statistiky, záloha DB). Mazání vždy přes potvrzovací stránku.
+Formuláře renderované serverem, POST s přesměrováním, funguje od šířky 360 px na mobilu. Záložky: **Tituly** (výběr; hromadné přidání štítku a kolekce, × na odznaku je odebere; akce Aktualizovat, Reimport a Dohledat zdroje; formulář titulu, řady a epizody, hromadné vložení epizod s náhledem), **Fronta** (úlohy importu, ke kontrole, stahování videí), **Přidat** (rychlé přidání z odkazů na ČSFD a TMDB, podrobná položka a YAML), **Export / import** (soubor katalogu, náhled rozdílů a rozhodnutí u konfliktů), **Nastavení** (vzhled, videa, server a limity, přístup, HTTPS, TMDB, záloha DB, statistiky). Mazání vždy přes potvrzovací stránku.
+
+## Přehrávání
+
+Tlačítko ▶ vede na `/play`, které zvolí uložené video, jinak stream z přehraj.to a jinak originál; přehrávač je `/watch` (`web/js/player.js`). Stream funguje tak, že server při přehrání přečte stránku nahrávky, vytáhne z ní čerstvý podepsaný odkaz na video v CDN přehraj.to a přehrávač ho pustí přímo (server video nepřenáší, odpověď je `no-store`, protože odkaz vyprší). Přehrávač si pamatuje pozici (`play_position`), u seriálu má Předchozí a Další a po konci dílu naváže dalším. Dokud se přehrává, importér a stahovač čekají. Podrobně a včetně volitelného ukládání videí na disk a ručního připojení vlastního videa: [docs/video.md](docs/video.md).
+
+## Export a import katalogu
+
+`internal/exchange` převádí katalog na přenosný soubor JSONL a zpět: první řádek je hlavička (formát, verze, případné údaje o šifrování), každý další řádek jeden titul s řadami a díly, štítky, kolekcemi, hodnocením, odkazy a zámkem (`locked`). Exportuje se **whitelist** polí, takže osobní věci (nastavení, PIN, pozice, zhlédnuté, připnutí, stažená videa) ani obrázky v souboru nikdy nejsou. Řazení je pevné, stejný katalog dá stejný soubor. Odkazy na zdroje jdou volitelně zašifrovat heslem (AES-256-GCM, klíč z hesla přes PBKDF2); každý odkaz má vedle `src_id`, hash své adresy, kterým se tituly párují i bez hesla.
+
+Import nepoužívá síť a je jedna transakce. Titul se páruje podle odkazu filmu, pak podle odkazu některého dílu, pak podle ČSFD odkazu a nakonec podle názvu a roku. Rozdíl dostane jeden ze tří stavů: prázdné pole v katalogu se doplní bez ptaní, štítky a kolekce se jen přidávají, a kde mají obě strany jinou hodnotu, je to konflikt, o kterém rozhoduje majitel po titulech (moje, nebo ze souboru). Skóre, které se jen mění v čase, konflikt není. Zamčený titul se přeskočí, dokud majitel výslovně nezvolí soubor. Co v souboru není, se v katalogu nemaže. Po importu jde zařadit Aktualizovat u dotčených titulů, který doplní obrázky a chybějící údaje. Rozhraní je záložka Export / import v administraci a příkazy `videosat export` a `videosat import`.
 
 ## Import titulů
 
-Importy jsou úlohy ve frontě (`internal/tasks`, soubor `tasks.json`), ne trvalý seznam: hotový titul je v katalogu a z fronty zmizí, zůstane jen to, co čeká, běží, je pozastavené, selhalo nebo chce kontrolu. Importér najde položku na přehraj.to, záložně na DAFilms (sekce Junior), stáhne obrázky, ze snímků složí GIF náhled a doplní katalog; doplňuje jen to, co chybí, nic nepřepisuje. Režii (a rok) dohledává na TMDB, je-li nastaven `KATALOG_TMDB_KEY`. **Rescan** (`POST /api/v1/rescan`, seznam Tituly s výběrem, formulář titulu) ověří, že odkazy ještě vedou na video (přehraj.to nejdřív přes server miniatur bez limitu, jen podezřelé přes stránku; DAFilms přes stránku), nefunkční jen vypíše; samostatně `images` znovu stáhne malé obrázky z větších snímků a s `metadata` doplní režii. Přehraj.to pustí asi 5 dotazů za minutu (importér má rozpočet 5 dotazů za 62 s), stav je v `<data>/import/state.json`, přerušený běh pokračuje. Další podrobnosti v README.
+Importér je jediná část, která katalog **plní sama**. Vstupem je nejčastěji **odkaz na film nebo seriál na ČSFD** (nebo na TMDB, což potřebuje `VIDEOSAT_TMDB_KEY`); obyčejný název jde taky, ale hledá hůř. Z odkazu se vezme druh, název, rok, další názvy, anotace a hodnocení a u seriálu počty dílů v řadách a názvy dílů. ČSFD nemá API: čte se HTML jen té stránky, na kterou odkazuje majitel, s pauzou a pod vlastním názvem; vyhledávání na ČSFD se nepoužívá, protože ho zakazuje `robots.txt`. Podle toho importér najde nahrávky na přehraj.to, záložně na DAFilms (sekce Junior), stáhne obrázky, ze snímků složí GIF náhled a doplní katalog.
+
+Importy jsou úlohy ve frontě (`internal/tasks`, soubor `tasks.json`), ne trvalý seznam: hotový titul je v katalogu a z fronty zmizí, zůstane jen to, co čeká, běží, je pozastavené, selhalo nebo chce kontrolu. Importér doplňuje jen to, co chybí, nic nepřepisuje (zápisy do titulu rozhoduje nad uloženým stavem v jedné transakci, `Store.ModifyTitle`/`ModifyEpisode`, ne nad starou kopií). Do existujícího seriálu přidá díly jen do řady, kterou hledání zná celou; kontrola má akce Zkusit znovu / Je to OK / Zahodit (zahození smaže titul, který import založil) a výběr nahrávky z kandidátů, zámek titulu je jen ruční pojistka. Zadání importu se ukládá k titulu (`titles.import_spec`, i s vybranými a zamítnutými nahrávkami); **reimport** je úloha importu s příznakem `replace`, která podle něj titul znovu vyhledá a nahradí odkazy a obrázky ze snímků. Aktualizace titulu (metadata, pak obrázky) je jedna úloha `update`. Změna odkazu zahodí uložené video starého záznamu (`local_trash`) a zařadí nové.
+
+Samo od sebe se dělá jen to, že se jednou denně zkontrolují odkazy (`link_check_days`, 0 = nikdy); nefunkční skončí ve Frontě ke kontrole. Rescan (`POST /api/v1/rescan`) ověří, že odkazy ještě vedou na video (přehraj.to nejdřív přes server miniatur bez limitu, jen podezřelé přes stránku; DAFilms přes stránku), nefunkční jen vypíše.
+
+Podrobnosti hledání, které se opírají o limity přehraj.to:
+
+- Hledání na přehraj.to (`/hledej/`) pustí asi 5 dotazů za minutu (importér má rozpočet 5 dotazů za 62 s, po vlastní 429 ho zúží a po půl hodině bez ní zase vrátí). Ostatní stránky (nahrávky, kontrola odkazů) limit nemají a jdou jen s pauzou 0,5 s. Cache stránek platí 3 dny pro hledání a 30 dní pro stránky nahrávek. Časy posledních hledání se ukládají vedle cache, takže restart nezpůsobí 429.
+- Webové hledání Firecrawl je omezené na přehraj.to (`includeDomains`). U seriálu ho importér použije jednou na začátku a pak pro každý díl, u kterého by jinak čekal na limit hledání (stránky nalezené přes web jdou mimo limit). Dotazy rozkládá na nejvýš 9 za minutu, po jeho 429 počká podle `Retry-After`, jinak 30 s až 10 min, a po HTTP 402 (dojdou kredity) ho 6 hodin nevolá. Web se nevolá, když je odpověď přehraj.to v cache.
+- Seriál se hledá i pod názvem z katalogu (jako prvním), jména v nelatinkovém písmu se nehledají a díly se dohledávají pod jménem, které má nejvíc nalezených nahrávek. Hledá se vždy jméno s rokem i bez něj. Je-li v nahrávkách značka S01E05, nejdřív se zkusí celá řada jedním dotazem („pingu s02“ vypíše řadu), po dílech až to, co chybí; když hlavní vydání čísluje jen „N. díl“, ptá se po dílech tímto tvarem.
+- Před hledáním seriálu doplní importér počty dílů a obvyklou délku z ČSFD, pak TMDB (`fillYardstick`); u titulu, který v katalogu už je, má přednost jeho tvar: délka dílu je medián jeho dílů a počty z databáze platí jen při stejném počtu řad.
+- Nahrávky se dělí na vydání podle vzoru názvu (jméno před značkou dílu, druh značky, jazyk, rozlišení, podpis uploadera). Jméno dílu z ČSFD v názvu nahrávky rozhoduje o díle víc než číslo, vydání posunuté o stálý počet dílů se posune celé a vydání, jehož pojmenované díly neodpovídají žádnému jménu z databáze, zatímco jiná ano, se vynechá jako jiný seriál (poznámka v kontrole). Jako díl se bere nahrávka o délce 0,6–1,6× obvyklého dílu, ostatní (kompilace, dvojdíly, díly jiného seriálu téhož jména) se nabídnou v kontrole jako „jiná délka“.
+- Řada s méně než 80 % nalezených dílů se nahradí videem celé řady, je-li na webu (délka 0,6–1,5× součet dílů; epizoda se značkou `compilation`); existující řadu s vlastními díly nahradí jen reimport.
+- Díl seriálu se hledá zvlášť, jen když chybí nebo má jedinou kopii, a za posledním dílem, který web má, se po pěti chybějících přestane. Před hledáním dílu se importér zeptá našeptávače vyhledávání (`/api/v1/public/suggest/`, bez limitu): když zná název nahrávky dílu, hledá se přesně ten, a náhradní tvary dotazu se zkoušejí jen pro díly, které našeptávač zná. Stav je v `<data>/import/state.json`, přerušený běh pokračuje. Režii (a rok) dohledává na TMDB, je-li nastaven klíč.
+- Měření nad uloženou cache: `TestSearchBench` v `internal/importer/prehraj/bench_test.go`.
+
+Další podrobnosti jsou v [docs/guide.md](docs/guide.md).
 
 ## Nasazení
 
-`/var/lib/katalog/{catalog.db, media/, incoming/, import/}`, konfigurace `/etc/katalog.env` (`600`), systemd jednotka `deploy/katalog.service` (uživatel `katalog`, `NoNewPrivileges`, `ProtectSystem=strict`), denní záloha DB časovačem (14 dní), `deploy/deploy.sh` nahraje binárku a při neúspěšném startu vrátí předchozí verzi. Migrace jsou jen dopředné. Postup v README.
+`/var/lib/videosat/{catalog.db, media/, incoming/, import/}` (a volitelně složka videí), konfigurace `/etc/videosat.env` (`600`), systemd jednotka `deploy/videosat.service` (uživatel `videosat`, `NoNewPrivileges`, `ProtectSystem=strict`), denní záloha DB časovačem (14 dní). `deploy/deploy.sh` nahraje binárku, výměnu udělá s uložením předchozí verze a při neúspěšném startu ji vrátí. Migrace jsou jen dopředné. Postup je v [README](README.md#nasazení-na-raspberry-pi).
 
 ## Testy
 
@@ -120,4 +161,4 @@ Importy jsou úlohy ve frontě (`internal/tasks`, soubor `tasks.json`), ne trval
 - Administrace: tlačítka ve formuláři `Primární, Zrušit`, destruktivní akce vpravo (`.push`). Slovesa: *Smazat* = nevratně zrušit záznam, *Odebrat* = zrušit vazbu (štítek, kolekce, položka seznamu). Pojmy: *Obrázek* (hlavní obrázek titulu), *GIF náhled*, *Zkontrolovat* (suchý běh před uložením).
 - Přepínače stránek jsou `<nav>` s `aria-current="page"`, ne `role=tab`.
 - Mobil (`max-width: 800px`): katalog se přepne na rolující rozložení (pevné písmo 16 px, 2–3 dlaždice v řadě, hlavička a stránkování přilepené, ovladače 44 px); projektorové rozložení se nemění. Počty dlaždic na stránku zůstávají konstanty z `pages.go`.
-- PWA: `web/manifest.webmanifest`, ikony v `web/icons/` a `web/sw.js` (cache jen statických souborů, HTML se nikdy nekešuje). Service worker a instalace jako aplikace fungují jen na `https://` nebo `localhost`; na `http://<IP v LAN>` prohlížeč službu nezaregistruje a „Přidat na plochu“ otevře jen záložku. Chceš-li instalovatelnou aplikaci, dej před aplikaci TLS (např. reverzní proxy nebo Tailscale `serve`).
+- PWA: `web/manifest.webmanifest`, ikony v `web/icons/` a `web/sw.js` (cache jen statických souborů, HTML se nikdy nekešuje). Service worker a instalace jako aplikace fungují jen na `https://` nebo `localhost`; na `http://<IP v LAN>` prohlížeč službu nezaregistruje a „Přidat na plochu“ otevře jen záložku. Chceš-li instalovatelnou aplikaci, zapni HTTPS přímo v aplikaci (vlastní certifikát v Nastavení → HTTPS, nebo `VIDEOSAT_TLS_CERT` a `VIDEOSAT_TLS_KEY`, třeba z Tailscale), viz [docs/guide.md](docs/guide.md).
