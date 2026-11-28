@@ -501,11 +501,12 @@ func (s *StoreSink) SetEpisodeName(ctx context.Context, id int64, name string) e
 // ReloadAll rebuilds the in-memory catalog (after many changes that did not do it one by one).
 func (s *StoreSink) ReloadAll(ctx context.Context) error { return s.reload(ctx) }
 
-// SetTitleResolution notes the resolution of the recording of a film; it never changes one that is noted (it is not the owner's, but it is
-// the page's word for that recording until the link changes, and then the database forgets it).
-func (s *StoreSink) SetTitleResolution(ctx context.Context, id int64, height int) error {
+// SetTitleResolution notes the resolution of the recording of a film; it never changes one that is noted already. url is the address
+// the height was read from: fetching it takes a while, and when the film got another recording meanwhile the height belongs to the
+// old one, so it is not noted (a wrong note would also keep the right one from being made, as the field is not empty any more).
+func (s *StoreSink) SetTitleResolution(ctx context.Context, id int64, url string, height int) error {
 	return s.Store.ModifyTitle(ctx, id, func(cur model.Title, in *model.TitleInput) bool {
-		if cur.Resolution != nil {
+		if cur.Resolution != nil || cur.URL == nil || *cur.URL != url {
 			return false
 		}
 		in.Resolution = &height
@@ -514,9 +515,9 @@ func (s *StoreSink) SetTitleResolution(ctx context.Context, id int64, height int
 }
 
 // SetEpisodeResolution notes the resolution of the recording of an episode, in the same way.
-func (s *StoreSink) SetEpisodeResolution(ctx context.Context, episodeID int64, height int) error {
+func (s *StoreSink) SetEpisodeResolution(ctx context.Context, episodeID int64, url string, height int) error {
 	return s.Store.ModifyEpisode(ctx, episodeID, func(cur model.Episode, in *model.EpisodeInput) bool {
-		if cur.Resolution != nil {
+		if cur.Resolution != nil || cur.URL != url {
 			return false
 		}
 		in.Resolution = &height

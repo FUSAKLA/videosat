@@ -9,8 +9,9 @@ import (
 
 // ResolutionStore is implemented by a sink that can note the resolution of a recording (StoreSink does).
 type ResolutionStore interface {
-	SetTitleResolution(ctx context.Context, id int64, height int) error
-	SetEpisodeResolution(ctx context.Context, episodeID int64, height int) error
+	// the address is the one the height was read from: the note is made only while the title (the episode) still has it
+	SetTitleResolution(ctx context.Context, id int64, url string, height int) error
+	SetEpisodeResolution(ctx context.Context, episodeID int64, url string, height int) error
 }
 
 // fillResolutionsOf notes the resolution (the height of the picture) of the recordings of the titles that have none yet, as the pages of
@@ -32,7 +33,7 @@ func (s *Service) fillResolutionsOf(ctx context.Context, scope []model.Title) {
 		if t.Type == model.TypeFilm || t.Type == model.TypeVideo {
 			if t.Resolution == nil && t.URL != nil && model.SourceOf(*t.URL) == "prehrajto" {
 				if h := height(*t.URL); h > 0 {
-					if err := store.SetTitleResolution(ctx, t.ID, h); err != nil {
+					if err := store.SetTitleResolution(ctx, t.ID, *t.URL, h); err != nil {
 						s.log.Warnf("resolution of %q: %v", t.Name, err)
 					} else {
 						noted++
@@ -50,7 +51,7 @@ func (s *Service) fillResolutionsOf(ctx context.Context, scope []model.Title) {
 					continue
 				}
 				if h := height(e.URL); h > 0 {
-					if err := store.SetEpisodeResolution(ctx, e.ID, h); err != nil {
+					if err := store.SetEpisodeResolution(ctx, e.ID, e.URL, h); err != nil {
 						s.log.Warnf("resolution of an episode of %q: %v", t.Name, err)
 					} else {
 						noted++
