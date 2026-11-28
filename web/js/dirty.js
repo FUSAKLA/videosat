@@ -57,14 +57,22 @@
   // the season of the address (what was just saved) is open, the others stay closed
   var wanted = location.hash && document.getElementById(location.hash.slice(1));
   if (wanted && wanted.tagName === 'DETAILS') { wanted.open = true; wanted.scrollIntoView(); }
-  // the form that is saved is clean; the page still warns when another form has changes (the save navigates away from them)
+  // The form that is being saved is exempt from the warning of the navigation that its save starts, but it stays on the list: when
+  // the owner cancels the warning (because another season has changes), nothing was saved and its changes must still be guarded.
+  // The exemption is used up by the first navigation that follows and is dropped after a moment, so a submit that did not
+  // navigate (refused by the validation) does not exempt a later click on a link.
+  var saving = null, savingTimer = null;
   [].forEach.call(forms, function (f) {
     f.addEventListener('submit', function () {
-      var i = dirtyForms.indexOf(f);
-      if (i >= 0) dirtyForms.splice(i, 1);
+      saving = f;
+      clearTimeout(savingTimer);
+      savingTimer = setTimeout(function () { saving = null; }, 3000);
     });
   });
   window.addEventListener('beforeunload', function (ev) {
-    if (dirtyForms.length) { ev.preventDefault(); ev.returnValue = ''; }
+    var skip = saving;
+    saving = null;
+    var unsaved = dirtyForms.filter(function (f) { return f !== skip; });
+    if (unsaved.length) { ev.preventDefault(); ev.returnValue = ''; }
   });
 })();
