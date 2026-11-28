@@ -1,6 +1,6 @@
 {{define "head"}}<header class="head series-head">
 <div class="bar"><div class="group fill"><a class="btn back" href="{{.Back}}">Zpět</a></div><div class="group">{{template "seenform" .}}{{template "resetform" .}}{{template "pinform" .}}{{template "adminlink" .}}</div></div>
-<div class="intro collapsed" id="intro"><div class="intro-main"><h1>{{.Name}}</h1><div class="line">{{.Line}}</div><button class="btn small intro-toggle" type="button" aria-expanded="false" aria-controls="intro">Podrobnosti ▾</button>
+<div class="intro" id="intro"><div class="intro-main"><h1>{{.Name}}</h1><div class="line">{{.Line}}</div><button class="btn small intro-toggle" type="button" aria-expanded="false" aria-controls="intro">Podrobnosti ▾</button>
 {{if or .TagList .Director}}<div class="tags-line">{{range .TagList}}<span class="pill">{{.}}</span>{{end}}{{if .Director}}<span class="dir">{{.Director}}</span>{{end}}</div>{{end}}
 <div class="links-row">{{template "csfd" .}}{{template "tmdb" .}}{{if .Src.Key}}<span class="src-note">Zdroj: {{.Src.Label}}</span>{{end}}</div></div>
 <div class="intro-side">{{if .Description}}<div class="desc-box"><p class="desc clamp" id="desc">{{.Description}}</p><button class="more" type="button" id="desc-more" hidden aria-expanded="false">Více ▾</button></div>{{end}}

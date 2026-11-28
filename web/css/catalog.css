@@ -588,13 +588,14 @@ dialog.confirm-dlg p { margin: 0 0 1.25rem; font-size: var(--fs-m); }
 dialog.confirm-dlg .actions { display: flex; justify-content: flex-end; gap: 0.75rem; margin: 0; }
 
 /* a phone: the head of a series scrolls away with the page (it was fixed and took the room of the episodes), and its details (tags, links,
-   description) are folded behind a button until they are asked for */
+   description) are folded behind a button until they are asked for. The folding is set by web/js/intro.js (it adds .has-toggle, then
+   .collapsed): without the script nothing is hidden and there is no button that does nothing. */
 .intro-toggle { display: none; }
 @media (max-width: 800px) {
   header.head.series-head { position: static; }
   .chips-bar .group:first-child { flex: 1 1 100%; }
   .chips-bar .group:last-child:not(:first-child) { margin-left: auto; }
-  .intro-toggle { display: inline-flex; margin-top: 0.5rem; }
+  .intro.has-toggle .intro-toggle { display: inline-flex; margin-top: 0.5rem; }
   .intro.collapsed .tags-line, .intro.collapsed .links-row, .intro.collapsed .desc-box { display: none; }
 }
 

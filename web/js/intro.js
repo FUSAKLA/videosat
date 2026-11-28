@@ -1,4 +1,5 @@
 // The details of a series (tags, links, description) on a phone: folded by default, a button opens them. The state is kept for the tab.
+// The folding is done here, not in the page, so that the details stay reachable when the script does not run.
 (function () {
   'use strict';
   var intro = document.getElementById('intro'), btn = intro && intro.querySelector('.intro-toggle');
@@ -14,5 +15,7 @@
   btn.addEventListener('click', function () { set(intro.classList.contains('collapsed')); });
   var was = false;
   try { was = window.sessionStorage.getItem(KEY) === '1'; } catch (e) { /* no storage */ }
-  if (was) set(true);
+  // the page is sent unfolded and without the button working: the script folds it, so without the script nothing is out of reach
+  intro.classList.add('has-toggle');
+  set(was);
 })();
