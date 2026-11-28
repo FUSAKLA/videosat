@@ -672,3 +672,26 @@ func TestDirectorIsStoredAndValidated(t *testing.T) {
 	assert.Equal(t, "Hayao Miyazaki", decodeBody(t, w)["director"])
 	assert.Equal(t, 400, e.do("PATCH", "/api/v1/titles/"+itoa(id), map[string]any{"director": strings.Repeat("x", 201)}).Code)
 }
+
+// A patch with one invalid field changes nothing: before, the background was already removed when the theme was refused.
+func TestSettingsPatchWithAnInvalidFieldChangesNothing(t *testing.T) {
+	e := newEnv(t)
+	up := e.upload("background", jpegBytes(t, 1920, 1080))
+	require.Equal(t, 201, up.Code, up.Body.String())
+	file := decodeBody(t, up)["file"].(string)
+	require.Equal(t, 200, e.do("PATCH", "/api/v1/settings", map[string]any{"background_file": file, "theme": "light", "paging": "scroll"}).Code)
+
+	for name, patch := range map[string]map[string]any{
+		"an unknown theme after removing the background": {"background_file": nil, "theme": "neon"},
+		"an unknown paging after changing the theme":     {"theme": "dark", "paging": "endless"},
+		"a poster as the background with a valid theme":  {"background_file": decodeBody(t, e.upload("poster", jpegBytes(t, 10, 10)))["file"], "theme": "dark"},
+		"a value of the wrong type":                      {"theme": "dark", "paging": 5},
+	} {
+		w := e.do("PATCH", "/api/v1/settings", patch)
+		assert.Equal(t, 400, w.Code, name+": "+w.Body.String())
+		got := decodeBody(t, e.doAs("", "GET", "/api/v1/settings", nil))
+		assert.Equal(t, "/media/"+file, got["background_url"], name+": the background is still set")
+		assert.Equal(t, "light", got["theme"], name+": the theme is unchanged")
+		assert.Equal(t, "scroll", got["paging"], name+": the paging is unchanged")
+	}
+}

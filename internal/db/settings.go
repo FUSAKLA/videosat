@@ -154,6 +154,61 @@ func (s *Store) SetTheme(ctx context.Context, theme string) error {
 	return err
 }
 
+// SettingsPatch is a change of the appearance settings: only what is set is changed.
+type SettingsPatch struct {
+	SetBackground bool    // change the background: Background is the file, nil removes it
+	Background    *string // the file of the background (a media file of the kind background)
+	Theme         *string
+	Paging        *string
+}
+
+// ApplySettings changes the appearance settings together: everything is checked first and written in one transaction, so a patch
+// with one invalid field changes nothing.
+func (s *Store) ApplySettings(ctx context.Context, p SettingsPatch) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		fe := model.FieldErrors{}
+		if p.Theme != nil && !Themes[*p.Theme] {
+			fe["theme"] = "musí být dark nebo light"
+		}
+		if p.Paging != nil && !Pagings[*p.Paging] {
+			fe["paging"] = "musí být pages nebo scroll"
+		}
+		if p.SetBackground && p.Background != nil {
+			if err := checkMedia(ctx, tx, fe, "background_file", p.Background, model.KindBackground); err != nil {
+				return err
+			}
+		}
+		if err := fe.Err(); err != nil {
+			return err
+		}
+		put := func(key, value string) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?, ?)
+				ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+			return err
+		}
+		if p.SetBackground {
+			if p.Background == nil {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, keyBackground); err != nil {
+					return err
+				}
+			} else if err := put(keyBackground, *p.Background); err != nil {
+				return err
+			}
+		}
+		if p.Theme != nil {
+			if err := put(keyTheme, *p.Theme); err != nil {
+				return err
+			}
+		}
+		if p.Paging != nil {
+			if err := put(keyPaging, *p.Paging); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // Background returns the catalog background file (nil if not set).
 func (s *Store) Background(ctx context.Context) (*string, error) {
 	var v string
