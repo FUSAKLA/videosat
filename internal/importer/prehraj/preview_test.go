@@ -54,6 +54,21 @@ func TestBuildGIF(t *testing.T) {
 			t.Fatalf("frames=%v err=%v", g, err)
 		}
 	})
+	t.Run("skips snapshots of another size so that the file can be read back", func(t *testing.T) {
+		big := image.NewRGBA(image.Rect(0, 0, 428, 240))
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, big, nil); err != nil {
+			t.Fatal(err)
+		}
+		out, err := buildGIF([][]byte{solidJPEG(t, color.RGBA{200, 30, 30, 255}), buf.Bytes(), solidJPEG(t, color.RGBA{30, 30, 200, 255})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := gif.DecodeAll(bytes.NewReader(out))
+		if err != nil || len(g.Image) != 2 {
+			t.Fatalf("frames=%v err=%v", g, err)
+		}
+	})
 	t.Run("a single snapshot is not an animation", func(t *testing.T) {
 		_, err := buildGIF([][]byte{solidJPEG(t, color.White)})
 		if err == nil {

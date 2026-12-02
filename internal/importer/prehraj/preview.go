@@ -50,12 +50,20 @@ func largeThumbURL(first string) string {
 	return ""
 }
 
-// buildGIF joins the JPEG snapshots into a looping GIF; undecodable frames are skipped.
+// buildGIF joins the JPEG snapshots into a looping GIF; undecodable frames are skipped, and so are the ones of another size than
+// the first usable one (the GIF takes its canvas from the first frame, a bigger later frame would reach outside it and the
+// file could not be read back: "gif: image block is out of bounds").
 func buildGIF(frames [][]byte) ([]byte, error) {
 	anim := &gif.GIF{}
+	var size image.Rectangle
 	for _, f := range frames {
 		img, err := jpeg.Decode(bytes.NewReader(f))
 		if err != nil {
+			continue
+		}
+		if len(anim.Image) == 0 {
+			size = img.Bounds()
+		} else if img.Bounds() != size {
 			continue
 		}
 		pal := image.NewPaletted(img.Bounds(), adaptivePalette(img, 256)) // every frame has its own palette
