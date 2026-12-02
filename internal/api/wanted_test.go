@@ -98,3 +98,22 @@ func TestWantedAPIProcessQueuesAgainOnlyWhatFailed(t *testing.T) {
 	list := decodeBody(t, e.do("GET", "/api/v1/wanted", nil))
 	assert.Equal(t, float64(2), list["total"])
 }
+
+func TestUndoReimportAPI(t *testing.T) {
+	e := newEnv(t)
+	e.withImporter()
+	n := int(e.createFilm("Akt", "https://example.org/a")["id"].(float64))
+	id := int64(n)
+	path := "/api/v1/titles/" + itoa(n) + "/undo-reimport"
+
+	assert.Equal(t, 401, e.doAs("", "POST", path, nil).Code)
+	w := e.do("POST", path, nil)
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Equal(t, "no_snapshot", errCode(t, w))
+
+	require.NoError(t, e.srv.importer.SnapshotTitle(t.Context(), id))
+	require.Equal(t, http.StatusOK, e.do("PATCH", "/api/v1/titles/"+itoa(n), map[string]any{"url": "https://example.org/b"}).Code)
+	assert.Equal(t, http.StatusNoContent, e.do("POST", path, nil).Code)
+	got := decodeBody(t, e.do("GET", "/api/v1/titles/"+itoa(n), nil))
+	assert.Equal(t, "https://example.org/a", got["url"])
+}

@@ -10,6 +10,7 @@ import (
 
 	"videosat/internal/importer/csfd"
 	"videosat/internal/importer/prehraj"
+	"videosat/internal/importer/serialzone"
 	"videosat/internal/importer/tmdb"
 )
 
@@ -23,6 +24,11 @@ var (
 )
 
 // csfdReader reads the pages of ČSFD.
+// episodeLister reads the list of episodes of a series by the address of its page made of its name (SerialZone).
+type episodeLister interface {
+	Episodes(ctx context.Context, slug string, year int) (serialzone.List, error)
+}
+
 type csfdReader interface {
 	Title(ctx context.Context, pageURL string) (csfd.Show, error)
 	Season(ctx context.Context, seasonURL string) ([]csfd.Episode, error)

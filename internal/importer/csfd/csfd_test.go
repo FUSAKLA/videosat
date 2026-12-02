@@ -144,3 +144,20 @@ func TestPicturesSkipThePlaceholdersOfTheSite(t *testing.T) {
 	require.Len(t, got, 2)
 	assert.Contains(t, got[0], "/photos/", "a still before the poster")
 }
+
+func TestParseSeasonsNumbersNamedSeasonsByTheirOrder(t *testing.T) {
+	item := func(href, name, info string) string {
+		return `<li>
+<h3 class="film-title-inline"><a href="` + href + `" class="film-title-name">` + name + `</a><span class="film-title-info"><span class="bullet"></span><span class="info">2012</span><span class="bullet"></span>` + info + `</span></h3></li>`
+	}
+	named := parseSeasons(item("/film/1-x/2-zavodnici/prehled/", "Závodníci z ostrova Berk", "20 epizod") + item("/film/1-x/3-ochranci/prehled/", "Ochránci z ostrova Berk", "20 epizod"))
+	require.Len(t, named, 2)
+	assert.Equal(t, Season{Number: 1, URL: "https://www.csfd.cz/film/1-x/2-zavodnici/prehled/", Year: 2012, Episodes: 20}, named[0])
+	assert.Equal(t, 2, named[1].Number)
+
+	numbered := parseSeasons(item("/film/1-x/5-serie-2/prehled/", "Série 2", "13 epizod"))
+	require.Len(t, numbered, 1)
+	assert.Equal(t, 2, numbered[0].Number, "a numbered season keeps its number")
+
+	assert.Empty(t, parseSeasons(item("/film/1-x/9-myli-podlahu/prehled/", "Jak myli podlahu (E01)", "")), "an episode is not a season")
+}

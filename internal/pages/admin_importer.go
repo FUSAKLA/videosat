@@ -285,6 +285,11 @@ func (p *Pages) importerTasksDismiss(w http.ResponseWriter, r *http.Request, sid
 }
 
 // importerTasksTop moves the selected tasks that wait before the others (the page sends it with fetch).
+// importerTasksDropKept deletes the episodes the selected reimports did not find again (the page sends it with fetch).
+func (p *Pages) importerTasksDropKept(w http.ResponseWriter, r *http.Request, sid string) {
+	p.taskAction(w, r, func(ids []string) int { return p.importer().DropKeptTasks(r.Context(), ids) })
+}
+
 func (p *Pages) importerTasksTop(w http.ResponseWriter, r *http.Request, sid string) {
 	p.taskAction(w, r, p.importer().PrioritizeTasks)
 }

@@ -62,6 +62,23 @@ curl -sSIL -o /dev/null -w '%{http_code} %{url_effective}\n' --max-time 20 "<url
 
 `200` (po přesměrováních) znamená, že stránka existuje. **Přehrání ověřit nelze** (přehrávač je v prohlížeči) a některé weby HEAD blokují (pak zkus `GET` s `-r 0-0`). Pokud odkaz vypadá rozbitě, nepřidávej ho a řekni to.
 
+## Ověření obsahu dílu podle úvodního titulku
+
+Když majitel hlásí, že jména dílů nesedí s obsahem (vydání na přehraj.to čísluje jinak, míchá řady, má useknuté díly; tak tomu bylo u Ferdy Mravence), dá se obsah nahrávky ověřit bez přehrávání: mnoho seriálů ukazuje název dílu v obraze krátce po úvodu. Postup dělej jen na žádost majitele, u jednoho titulu, s pauzou mezi nahrávkami (stránky nahrávek nejsou v limitu hledání, ale nejde o automatické procházení):
+
+1. **Adresa videa.** Stránka nahrávky má v přehrávači zdroje `{ file: "https://….mp4", … label: '480p' }` (viz `videodl.ExtractSource`). Vezmi tu s nejnižším rozlišením, na snímek stačí.
+2. **Jeden snímek.** `ffmpeg` (je v devcontaineru) skočí na čas přes HTTP range a celé video nestahuje:
+   ```bash
+   ffmpeg -loglevel error -ss 55 -i "<mp4>" -frames:v 1 -vf scale=480:-1 -y f01.jpg
+   ```
+   Čas titulku se mezi verzemi liší (u Ferdy 0:48 až 1:05, verze se značkou „Ferdy Cartoons“ mají delší úvod): když na snímku název není, vezmi několik časů (30, 40, 48, 55, 62, 70 s) a hledej dál kolem titulků „Podle knihy…“.
+3. **Přečti snímky.** Slož je do přehledu (`ffmpeg … -filter_complex "…xstack=inputs=6:layout=0_0|w0_0|w0+w1_0|0_h0|w0_h0|w0+w1_h0"`), ať jich je v jednom obrázku víc, a název každé nahrávky porovnej se seznamem dílů (ČSFD, TMDB, SerialZone). Zapiš si i délku nahrávky: o hodně kratší než díl znamená useknutou.
+4. **Délka není důkaz.** Díly mívají skoro stejnou délku; u Ferdy měly různé díly délku shodnou na vteřinu. O díle rozhoduje jen přečtený název.
+5. **Oprava v katalogu** (po souhlasu majitele, se zálohou `GET /titles/{id}` do `dev-data/backups/`): odkaz je unikátní, takže nejdřív díly, které nahrávku mění, vyprázdni (`PATCH /episodes/{id}` s `{"url":"","runtime_min":null,"resolution":null,"poster_file":null,"preview_file":null}`), pak nahrávky přiřaď správným dílům (`url`, `runtime_min`). Díly bez správné nahrávky zůstanou šedé (jen jméno), useknutou nahrávku použij jen tam, kde celá není.
+6. **Zamkni titul** (`PATCH /titles/{id}` s `{"locked":true}`), aby ho další import nepřeskládal, a pusť aktualizaci (`POST /rescan` s `{"title_ids":[id],"update":true}`), která k přesunutým dílům doplní obrázky a rozlišení.
+
+Po reimportu, který dopadl špatně, jde titul vrátit do stavu před ním: `POST /api/v1/titles/{id}/undo-reimport` (snímek se drží 30 dní, jen poslední reimport).
+
 ## Obrázky
 
 API obrázek **nekonvertuje**, jen kontroluje limity. Zmenši a ořízni ho předem.

@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -232,7 +233,7 @@ func TestAReimportReplacesASeasonWithTooFewEpisodesByTheVideoOfTheWholeSeason(t 
 		Seasons: []titles.Season{
 			{Number: 1, Episodes: []titles.Episode{{Number: 1, Name: "Díl 1", URL: "https://prehraj.to/pingu-1-1/aaaaaaaaaaaa"}}},
 			seasonVideo(2, 4)}}
-	changed, notes, err := e.sink.Replace(ctx, id, found, e.images(t))
+	changed, notes, _, err := e.sink.Replace(ctx, id, found, e.images(t))
 	require.NoError(t, err)
 	assert.Contains(t, changed, "1 seasons replaced by the video of the whole season")
 	require.Len(t, notes, 1)
@@ -252,4 +253,35 @@ func TestTheNotesOfASeasonVideoAreTakenApart(t *testing.T) {
 	assert.Equal(t, []SeasonNote{{2, 5, 26}, {3, 11, 26}}, got[0].Seasons)
 	assert.Equal(t, "season_video_kept", got[1].Kind)
 	assert.Equal(t, 2, got[1].Count)
+}
+
+func TestSameEpisodeName(t *testing.T) {
+	assert.True(t, sameEpisodeName("15. Jak varili sipkovy caj", "Jak Křemílek a Vochomůrka vařili šípkový čaj"), "a shortened name of a release numbered through")
+	assert.True(t, sameEpisodeName("Jak rozbili medákovi sluníčkovou basu", "Jak rozbili medákovi sluníčkovou basu"))
+	assert.False(t, sameEpisodeName("Jak jedli", "Jak Křemílek a Vochomůrka jedli kaši"), "two words are in many names")
+	assert.False(t, sameEpisodeName("Jak našli poklad", "Jak šli na pařezy"))
+}
+
+func TestKeepWhatFitsLeavesOutAnEpisodeTheTitleHasUnderAnotherNumber(t *testing.T) {
+	str := func(s string) *string { return &s }
+	num := func(n int) *int { return &n }
+	have := model.Title{Type: model.TypeSeries, Seasons: []model.Season{
+		{Number: 1, Episodes: []model.Episode{{Number: 1, Name: str("Kterak seřídili hodiny"), URL: "https://example.org/1", RuntimeMin: num(7)}}},
+		{Number: 3, Episodes: []model.Episode{{Number: 2, Name: str("Jak Křemílek a Vochomůrka vařili šípkový čaj"), URL: "https://example.org/32", RuntimeMin: num(7)}}},
+	}}
+	j := &job{w: Wanted{Want: prehraj.Want{Name: "Pohádky z mechu a kapradí", Kind: "series"}}, title: titles.Title{Type: "series", Seasons: []titles.Season{
+		{Number: 1, Episodes: []titles.Episode{
+			{Number: 15, Name: "15. Jak varili sipkovy caj", URL: "https://example.org/r15", RuntimeMin: num(7)},
+			{Number: 16, Name: "16. Jak vezli čtyři velké ořechy", URL: "https://example.org/r16", RuntimeMin: num(7)},
+		}},
+	}}}
+	keepWhatFits(j, have)
+	var got []int
+	for _, se := range j.title.Seasons {
+		for _, e := range se.Episodes {
+			got = append(got, e.Number)
+		}
+	}
+	assert.Equal(t, []int{16}, got, "1x15 is the 3x02 of the title by its name")
+	assert.Contains(t, strings.Join(j.info, " "), "1x15=3x02")
 }

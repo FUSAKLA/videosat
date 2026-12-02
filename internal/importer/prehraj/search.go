@@ -472,8 +472,14 @@ func (c *Client) CheckRobots() error {
 }
 
 // Search returns the recordings for a query.
+// searchPath is the query as the last part of the address of the search. A slash would end the part even escaped (the site answers
+// 404 for "Modrý měsíc / Nat zachraňuje Azraela", the name of a double episode), so it becomes a space, which the search ignores.
+func searchPath(q string) string {
+	return url.PathEscape(strings.Join(strings.Fields(strings.NewReplacer("/", " ", "\\", " ").Replace(q)), " "))
+}
+
 func (c *Client) Search(q string) ([]Result, error) {
-	b, err := c.Get(baseURL + "/hledej/" + url.PathEscape(q))
+	b, err := c.Get(baseURL + "/hledej/" + searchPath(q))
 	if err != nil {
 		return nil, fmt.Errorf("search %q: %w", q, err)
 	}
@@ -507,7 +513,7 @@ func (c *Client) SearchPagesWhile(q string, pages int, useful func(Result) bool)
 		}
 	}
 	for p := 2; p <= pages && len(rs) > 0; p++ {
-		b, err := c.Get(baseURL + "/hledej/" + url.PathEscape(q) + "?videoListing-visualPaginator-page=" + strconv.Itoa(p))
+		b, err := c.Get(baseURL + "/hledej/" + searchPath(q) + "?videoListing-visualPaginator-page=" + strconv.Itoa(p))
 		if err != nil {
 			break // fewer candidates only
 		}
@@ -536,7 +542,7 @@ const suggestPath = "/api/v1/public/suggest/"
 
 // Suggest returns the names the search box suggests for the query.
 func (c *Client) Suggest(q string) ([]string, error) {
-	b, err := c.Get(baseURL + suggestPath + url.PathEscape(q))
+	b, err := c.Get(baseURL + suggestPath + searchPath(q))
 	if err != nil {
 		return nil, err
 	}
@@ -561,7 +567,7 @@ func (c *Client) searchCached(q string) bool {
 	if c.CacheDir == "" || c.Refresh {
 		return false
 	}
-	_, ok := c.cached(baseURL + "/hledej/" + url.PathEscape(q))
+	_, ok := c.cached(baseURL + "/hledej/" + searchPath(q))
 	return ok
 }
 

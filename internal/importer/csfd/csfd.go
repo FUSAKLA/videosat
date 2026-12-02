@@ -261,7 +261,9 @@ func ldDateCreated(s string) string {
 	return ""
 }
 
-// parseSeasons reads the list of seasons of the series page: "Série 1 • 2024 • 7 epizod".
+// parseSeasons reads the list of seasons of the series page: "Série 1 • 2024 • 7 epizod". Some series name their seasons instead of
+// numbering them ("Závodníci z ostrova Berk • 2012 • 20 epizod"): a season is then numbered by its place in the list, which is the
+// order they were aired in. An item without a count of episodes is an episode (a series of one season lists those), not a season.
 func parseSeasons(list string) []Season {
 	var out []Season
 	for _, it := range reItem.FindAllStringSubmatch(list, -1) {
@@ -269,13 +271,18 @@ func parseSeasons(list string) []Season {
 		if link == nil {
 			continue
 		}
-		sn := reSeasonNo.FindStringSubmatch(text(link[2]))
-		if sn == nil {
-			continue
+		info := ""
+		if i := strings.Index(it[1], "film-title-info"); i >= 0 {
+			info = text(strings.ReplaceAll(it[1][i:], `<span class="bullet"></span>`, " | "))
 		}
 		se := Season{URL: absolute(link[1])}
-		se.Number, _ = strconv.Atoi(sn[1])
-		info := text(strings.ReplaceAll(it[1][strings.Index(it[1], "film-title-info"):], `<span class="bullet"></span>`, " | "))
+		if sn := reSeasonNo.FindStringSubmatch(text(link[2])); sn != nil {
+			se.Number, _ = strconv.Atoi(sn[1])
+		} else if reCount.MatchString(info) && !reSxE.MatchString(text(link[2])) && !reE.MatchString(text(link[2])) {
+			se.Number = len(out) + 1 // a named season
+		} else {
+			continue
+		}
 		if c := reCount.FindStringSubmatch(info); c != nil {
 			se.Episodes, _ = strconv.Atoi(c[1])
 		}

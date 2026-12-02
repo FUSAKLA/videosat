@@ -579,6 +579,9 @@ func (s *StoreSink) AddKnown(ctx context.Context, id int64, names map[prehraj.Ep
 			if ep.Season != se.Number || present[ep.Number] || strings.TrimSpace(name) == "" {
 				continue
 			}
+			if nameInTitle(*have, name) != "" {
+				continue // the title has the episode under another number (seasons split otherwise than the database): not twice
+			}
 			num, nm := ep.Number, name
 			in = append(in, model.EpisodeInput{Number: &num, Name: &nm})
 		}

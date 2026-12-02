@@ -18,6 +18,7 @@ import (
 
 	"videosat/internal/config"
 	"videosat/internal/db"
+	"videosat/internal/importer/prehraj"
 	"videosat/internal/importer/titles"
 	"videosat/internal/media"
 	"videosat/internal/model"
@@ -250,4 +251,18 @@ func TestEpisodeResolutionIsNotNotedForAnotherRecording(t *testing.T) {
 	cur, _ = e.store.GetEpisode(ctx, ep)
 	require.NotNil(t, cur.Resolution)
 	assert.Equal(t, 1080, *cur.Resolution)
+}
+
+func TestAddKnownLeavesOutANameTheTitleHas(t *testing.T) {
+	e := newStoreEnv(t)
+	ctx := context.Background()
+	name, u := "Jak rozbili medákovi sluníčkovou basu", "https://example.org/21"
+	id, err := e.store.CreateTitle(ctx, model.TitleInput{Type: "series", Name: "Mech", Seasons: []model.SeasonInput{
+		{Number: ptr(1), Episodes: []model.EpisodeInput{{Number: ptr(1), URL: "https://example.org/11"}}},
+		{Number: ptr(2), Episodes: []model.EpisodeInput{{Number: ptr(1), Name: &name, URL: u}}},
+	}})
+	require.NoError(t, err)
+	n, err := e.sink.AddKnown(ctx, id, map[prehraj.Episode]string{{Season: 1, Number: 8}: name, {Season: 1, Number: 9}: "Jak našli poklad"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "only the name the title does not have yet")
 }

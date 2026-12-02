@@ -32,6 +32,7 @@ type Want struct {
 	Link       string   `json:"link,omitempty" yaml:"link,omitempty"`                 // the page the entry was made from (TMDB or ČSFD), so the source of every title is known
 	CSFD       int      `json:"csfd_percent,omitempty" yaml:"csfd_percent,omitempty"` // the rating on ČSFD when the entry was made, percent
 	EpMin      int      `json:"ep_min,omitempty" yaml:"ep_min,omitempty"`             // series: the usual length of an episode in minutes (from ČSFD or TMDB); recordings far from it are not episodes
+	EpLen      int      `json:"ep_len,omitempty" yaml:"ep_len,omitempty"`             // series: the length of an episode a database gives, minutes; only to choose among the copies of an episode (a cut one goes last), never to leave one out
 	Expect     []int    `json:"expect,omitempty" yaml:"expect,omitempty"`             // series: how many episodes the seasons have, as a database says (only a yardstick, see Eps for what is searched)
 	// Accepted is what the owner marked as "ignore" in the review: episode codes ("1x08") that are missing or oddly numbered and
 	// "unnumbered" (the episodes have no numbers in their names). It is not reported again. It is kept apart from the entry (see accepted.go).
@@ -489,8 +490,10 @@ func Series(c *Client, cf Want) (*Found, error) {
 			cf.EpNames = cf.EpNamesFn() // asked once: the names tell the numbering of the releases and find what the numbers did not
 		}
 		releaseNotes = remapByNames(c, cf, names, groups)
+		preferNamed(c, cf, names, groups, pool)
 		findMissingByName(c, cf, names, groups)
 	}
+
 	if len(cf.Expect) > 0 { // a season a database does not know is of another series of the name: offered, not used
 		for ep, rs := range groups {
 			if ep.Season > len(cf.Expect) {
@@ -549,7 +552,7 @@ func Series(c *Client, cf Want) (*Found, error) {
 			if len(cand) == 0 {
 				continue
 			}
-			best := rank(cand, cf.Dub, czechWanted(cf))[0]
+			best := rank(cand, cf.Dub, czechWanted(cf), 0)[0]
 			for ep := range groups {
 				if ep.Season == s {
 					delete(groups, ep)
@@ -589,8 +592,12 @@ func Series(c *Client, cf Want) (*Found, error) {
 	var report strings.Builder
 	fmt.Fprintf(&report, "# %s: recordings chosen from prehraj.to\n\nThe choice is a heuristic (dubbing, quality, size, duration equal to the other copies). Review it.\n\n", cf.Name)
 	seasons := map[int]*outSeason{}
+	main := mainReleases(groups, cf, compiled)
+	for season, key := range main {
+		c.debugf("season %d: the main release is %q, the others only fill its gaps", season, key)
+	}
 	for _, k := range keys {
-		ranked := rank(groups[k], cf.Dub, czechWanted(cf))
+		ranked := rankWithin(groups[k], main[k.Season], cf, episodeSec(cf, compiled[k.Season]))
 		best := ranked[0]
 		c.debugf("%dx%02d: chose %q (%s, %.0f MB) of %d copies", k.Season, k.Number, best.Title, fmtDur(best.Dur), best.MB, len(ranked))
 		s := seasons[k.Season]
@@ -628,8 +635,8 @@ func Series(c *Client, cf Want) (*Found, error) {
 		}
 		report.WriteString("\n")
 	}
-	if len(lowCodes) > 0 && !slices.Contains(cf.Accepted, AcceptedLowRes) {
-		t.Meta.Review = append(t.Meta.Review, fmt.Sprintf("%s (díly jsou použité, jen je dobré o tom vědět): %s", LowResNote, strings.Join(lowCodes, ", ")))
+	if len(lowCodes) > 0 { // not a reason for a review: the catalog shows the resolution of every episode
+		c.debugf("series %q: chosen recordings with a small picture: %s", cf.Name, strings.Join(lowCodes, ", "))
 	}
 	genericNames(seasons)
 	// build seasons in the right order (map -> slice)
@@ -1038,7 +1045,7 @@ func Film(c *Client, cf Want) (*Found, error) {
 		}
 		return nil, &NotFoundError{Msg: fmt.Sprintf("film %q: nothing suitable found (%s; duration ≥ %d min; searched: %s)", cf.Name, rej, minMin, strings.Join(names, ", ")), Candidates: cands}
 	}
-	ranked := rank(list, cf.Dub, czechWanted(cf))
+	ranked := rank(list, cf.Dub, czechWanted(cf), cf.RunMin*60)
 	best := ranked[0]
 	for i, r := range ranked {
 		c.debugf("film %q: %d. %q (%s, %.0f MB)", cf.Name, i+1, r.Title, fmtDur(r.Dur), r.MB)
@@ -1055,8 +1062,8 @@ func Film(c *Client, cf Want) (*Found, error) {
 	if cf.Dub && !reDub.MatchString(best.Title) {
 		t.Meta.Review = append(t.Meta.Review, "vybraná nahrávka nemá v názvu označený dabing, zkontroluj jazyk")
 	}
-	if lowRes(best) && !slices.Contains(cf.Accepted, AcceptedLowRes) {
-		t.Meta.Review = append(t.Meta.Review, LowResNote+" (film je použitý, jen je dobré o tom vědět)")
+	if lowRes(best) { // not a reason for a review: the catalog shows the resolution
+		c.debugf("film %q: the chosen recording has a small picture", cf.Name)
 	}
 	var rep strings.Builder
 	fmt.Fprintf(&rep, "# %s: candidates from prehraj.to\n\n", cf.Name)
@@ -1480,4 +1487,15 @@ func dominantStyle(pool map[string]Result) string {
 		return ""
 	}
 	return strings.SplitN(bestKey, "|", 3)[1]
+}
+
+// episodeSec is the length an episode should have, seconds (0 = not known, or the season is one video of the whole season).
+func episodeSec(cf Want, wholeSeason bool) int {
+	if wholeSeason {
+		return 0
+	}
+	if cf.EpLen > 0 {
+		return cf.EpLen * 60
+	}
+	return cf.EpMin * 60
 }

@@ -239,7 +239,7 @@ func TestRankPrefersCzechWithoutEnglishOrSlovakThenNoLanguageThenTheRest(t *test
 		{Title: "Gruffalo 2009 CS 1080p", MB: 1800, Dur: 1600},
 		{Title: "Gruffalo 2009 CZ titulky 1080p", MB: 2300, Dur: 1600}, // Czech subtitles only
 	}
-	got := rank(rs, false, true)
+	got := rank(rs, false, true, 0)
 	var order []string
 	for _, r := range got {
 		order = append(order, r.Title)
@@ -261,8 +261,8 @@ func TestRankPrefersCzechWithoutEnglishOrSlovakThenNoLanguageThenTheRest(t *test
 		}
 	}
 	// without a wish for Czech the language is not looked at: the larger picture wins
-	if rank(rs, false, false)[0].Title != "Gruffalo 2009 CZ SK EN 1080p" {
-		t.Errorf("another language wanted: %q", rank(rs, false, false)[0].Title)
+	if rank(rs, false, false, 0)[0].Title != "Gruffalo 2009 CZ SK EN 1080p" {
+		t.Errorf("another language wanted: %q", rank(rs, false, false, 0)[0].Title)
 	}
 }
 
@@ -301,5 +301,15 @@ func TestLowResIsKnownByTheNameOrBySizePerMinute(t *testing.T) {
 	}
 	if lowRes(Result{Title: "Film"}) {
 		t.Error("unknown is not low")
+	}
+}
+
+func TestRankPutsACutCopyLastWhenTheLengthIsKnown(t *testing.T) {
+	rs := []Result{
+		{URL: "a", Title: "Ferda Mravenec 01x07 TV serial 1984 CZ 1080p", Dur: 651, MB: 139}, // cut: 10:51 of 24:30
+		{URL: "b", Title: "Ferda Mravenec - S1E7 Jak dostal koník nový domek CS", Dur: 1473, MB: 170},
+	}
+	if got := rank(rs, false, true, 24*60); got[0].URL != "b" {
+		t.Errorf("the copy of the length of the episode first: %q", got[0].Title)
 	}
 }

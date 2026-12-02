@@ -6,13 +6,14 @@ import (
 	"strconv"
 	"strings"
 
+	"videosat/internal/importer/serialzone"
 	"videosat/internal/model"
 )
 
 // fillYardstick gives the search of a series the episode counts of its seasons and the usual length of an episode when the wanted
 // entry lacks them: only an entry made from a link has them (FromLink), a reimport or a completion of a title made from the catalog
 // does not, and without them the search neither knows where a season ends nor which recordings are too long or too short to be an
-// episode. ČSFD (the page the title links to) is asked first, then TMDB. The counts go to Expect, the yardstick, never to Eps (what
+// episode. ČSFD (the page the title links to) is asked first, then TMDB, then SerialZone. The counts go to Expect, the yardstick, never to Eps (what
 // is searched): a database may number the episodes otherwise than the recordings. Nothing changes when neither can be read.
 func (p *Pipeline) fillYardstick(w *Wanted) {
 	if w.Kind != "series" {
@@ -21,6 +22,9 @@ func (p *Pipeline) fillYardstick(w *Wanted) {
 	from := "given"
 	if len(w.ExpectedCounts()) == 0 || w.EpMin == 0 {
 		from = p.yardstickFromDatabases(w)
+	}
+	if w.EpLen == 0 {
+		w.EpLen = w.EpMin // the length a database gives, before the catalog has a say: it ranks the copies (a cut one last)
 	}
 	if have, ok := p.current(*w); ok && have.Type == model.TypeSeries {
 		var why string
@@ -66,7 +70,34 @@ func (p *Pipeline) yardstickFromDatabases(w *Wanted) (from string) {
 			}
 		}
 	}
+	if needCounts || w.EpMin == 0 { // neither knows: the list of SerialZone has the seasons, their episodes and their length
+		if list, ok := p.serialZoneList(*w); ok {
+			if counts := listCounts(list); needCounts && len(counts) > 0 {
+				w.Expect, from = counts, "SerialZone"
+			}
+			if w.EpMin == 0 && list.EpisodeMin > 0 {
+				w.EpMin = list.EpisodeMin
+			}
+		}
+	}
 	return from
+}
+
+// listCounts gives the episode counts of the seasons of a list of SerialZone (the highest number of each season), nil when the seasons
+// are not numbered 1, 2, 3….
+func listCounts(list serialzone.List) []int {
+	last := map[int]int{}
+	for _, e := range list.Episodes {
+		last[e.Season] = max(last[e.Season], e.Number)
+	}
+	var counts []int
+	for s := 1; s <= len(last); s++ {
+		if last[s] == 0 {
+			return nil
+		}
+		counts = append(counts, last[s])
+	}
+	return counts
 }
 
 // catalogYardstick fits the yardstick of a database to the title the catalog has, which the owner may have put together otherwise

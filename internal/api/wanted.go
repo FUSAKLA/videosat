@@ -395,3 +395,44 @@ func (s *Server) startRescan(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true, "queued": n})
 }
+
+// undoReimport puts the title back as it was before its last reimport.
+func (s *Server) undoReimport(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.importerOr404(w)
+	if !ok {
+		return
+	}
+	id, ok := idParam(r, "id")
+	if !ok {
+		s.fail(w, r, db.ErrNotFound)
+		return
+	}
+	if err := svc.UndoReimport(r.Context(), id); err != nil {
+		if errors.Is(err, importer.ErrNoSnapshot) {
+			writeErrorf(w, http.StatusConflict, "no_snapshot", "Titul nemá reimport, který by šlo vrátit.")
+			return
+		}
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.Reload(r.Context()); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// dropKeptWanted deletes the episodes the given reimports did not find again; the reimports leave the list.
+func (s *Server) dropKeptWanted(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.importerOr404(w)
+	if !ok {
+		return
+	}
+	var in struct {
+		Keys []string `json:"keys"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"handled": svc.DropKeptTasks(r.Context(), importIDs(in.Keys))})
+}

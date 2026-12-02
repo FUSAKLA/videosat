@@ -2,7 +2,7 @@
 {{if .CanDownload}}{{template "queuetabs" (dict "Tab" "import")}}{{end}}
 <p class="hint">Importy z karty Přidat a akce z menu v seznamu Tituly. Úspěšné úlohy samy zmizí, zůstává jen to, co čeká, běží nebo chce pozornost. Při přehrávání videa se práce pozastaví.</p>
 
-<div id="importer" data-csrf="{{.CSRF}}" data-state="/admin/importer/state.json" data-log="/admin/importer/log.json" data-retry="/admin/importer/tasks/retry" data-dismiss="/admin/importer/tasks/dismiss" data-accept="/admin/importer/tasks/accept" data-discard="/admin/importer/tasks/discard" data-pause="/admin/importer/tasks/pause" data-pick="/admin/importer/tasks/pick" data-top="/admin/importer/tasks/top">
+<div id="importer" data-csrf="{{.CSRF}}" data-state="/admin/importer/state.json" data-log="/admin/importer/log.json" data-retry="/admin/importer/tasks/retry" data-dismiss="/admin/importer/tasks/dismiss" data-accept="/admin/importer/tasks/accept" data-discard="/admin/importer/tasks/discard" data-pause="/admin/importer/tasks/pause" data-pick="/admin/importer/tasks/pick" data-top="/admin/importer/tasks/top" data-dropkept="/admin/importer/tasks/drop-kept">
 <div class="toolbar">
   <span class="contents" id="filters"></span>
   <span class="grow"></span>

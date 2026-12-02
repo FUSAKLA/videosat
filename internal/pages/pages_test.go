@@ -45,6 +45,7 @@ type env struct {
 	h     http.Handler
 	store *db.Store
 	srv   *api.Server
+	imp   *importer.Service
 }
 
 func newEnv(t *testing.T) *env { return newEnvWith(t, nil, nil) }
@@ -78,7 +79,7 @@ func newEnvFull(t *testing.T, videos pages.Videos, streamer pages.Streamer, admi
 	srv.SetSettings(sm)
 	srv.SetPages(pages.New(pages.Deps{Catalog: srv.Catalog(), Store: st, Media: mm, Auth: az, Cfg: cfg, Reload: srv.Reload, Version: "test", Log: log, Importer: imp, Videos: videos, Streamer: streamer, Settings: sm}))
 	require.NoError(t, srv.Reload(context.Background()))
-	return &env{t: t, h: srv.Handler(), store: st, srv: srv}
+	return &env{t: t, h: srv.Handler(), store: st, srv: srv, imp: imp}
 }
 
 func (e *env) get(path string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -1026,6 +1027,29 @@ func TestAdminRescanButtonsStartTheCheck(t *testing.T) {
 	w = b.post("/admin/importer/rescan", url.Values{"title": {"1"}})
 	require.Equal(t, 303, w.Code)
 	assert.Equal(t, "/admin/titles/1", strings.SplitN(w.Header().Get("Location"), "?", 2)[0], "back to the title")
+}
+
+func TestAdminTitleUndoesTheLastReimport(t *testing.T) {
+	e := newEnv(t)
+	e.seed(series("Seriál", ep("https://example.org/e1", 11)))
+	a := e.login()
+	assert.NotContains(t, a.getPage("/admin/titles/1").Body.String(), "undo-reimport", "no reimport, nothing to undo")
+
+	require.NoError(t, e.imp.SnapshotTitle(context.Background(), 1))
+	cur, err := e.store.GetTitle(context.Background(), 1)
+	require.NoError(t, err)
+	ep := cur.Seasons[0].Episodes[0]
+	in := ep.Input()
+	in.URL = "https://example.org/other" // what a reimport did
+	require.NoError(t, e.store.UpdateEpisode(context.Background(), ep.ID, in))
+	assert.Contains(t, a.getPage("/admin/titles/1").Body.String(), `formaction="/admin/titles/1/undo-reimport"`)
+	w := a.post("/admin/titles/1/undo-reimport", url.Values{})
+	require.Equal(t, 303, w.Code)
+	assert.Contains(t, w.Header().Get("Location"), "ok=")
+	got, err := e.store.GetTitle(context.Background(), 1)
+	require.NoError(t, err)
+	assert.Equal(t, "https://example.org/e1", got.Seasons[0].Episodes[0].URL, "the title is back as it was")
+	assert.NotContains(t, a.getPage("/admin/titles/1").Body.String(), "undo-reimport", "the snapshot is used up")
 }
 
 func TestPlayRemembersEpisodeAndRedirects(t *testing.T) {

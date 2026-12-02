@@ -92,7 +92,9 @@ func (f *fakeSink) Fill(_ context.Context, have model.Title, _ titles.Title, _ *
 func newTestPipeline(t *testing.T, sink Sink) (*Pipeline, struct{}) {
 	t.Helper()
 	dir := t.TempDir()
-	return NewPipeline(Config{Dir: dir}, sink, NewLog(10, nil)), struct{}{}
+	p := NewPipeline(Config{Dir: dir}, sink, NewLog(10, nil))
+	p.sz = nil // no network in tests
+	return p, struct{}{}
 }
 
 // runJob drives the import stage with one found title, as if the search had just handed it over, and returns the outcome.

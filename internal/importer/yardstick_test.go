@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"videosat/internal/importer/serialzone"
 	"videosat/internal/model"
 )
 
@@ -49,4 +50,10 @@ func TestCountsOf(t *testing.T) {
 	assert.Nil(t, countsOf(""))
 	assert.Nil(t, countsOf("7,x"))
 	assert.Nil(t, countsOf("7,0"))
+}
+
+func TestListCountsReadsTheSeasonsOfSerialZone(t *testing.T) {
+	list := serialzone.List{Episodes: []serialzone.Episode{{Season: 1, Number: 1}, {Season: 1, Number: 26}, {Season: 2, Number: 26}}}
+	assert.Equal(t, []int{26, 26}, listCounts(list))
+	assert.Nil(t, listCounts(serialzone.List{Episodes: []serialzone.Episode{{Season: 2, Number: 3}}}), "no season 1")
 }

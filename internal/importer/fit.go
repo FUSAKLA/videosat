@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"videosat/internal/importer/prehraj"
 	"videosat/internal/importer/titles"
@@ -74,7 +75,7 @@ func keepWhatFits(j *job, have model.Title) (notes []string) {
 		}
 	}
 	counts := j.w.ExpectedCounts()
-	var noSeason, handmade, videoKept []string
+	var noSeason, handmade, videoKept, sameName []string
 	var kept []titles.Season
 	var ids []int
 	var recs []prehraj.Result
@@ -90,6 +91,14 @@ func keepWhatFits(j *job, have model.Title) (notes []string) {
 			}
 			c := code(se.Number, e.Number)
 			keep := false
+			// a new episode whose name the title has under another number is that episode (a release numbered through the seasons,
+			// "15. Jak varili sipkovy caj" of the 3x02 of the title): not added again
+			if _, inCatalog := byURL[e.URL]; !inCatalog && !numbers[key{se.Number, e.Number}] && !missingAt[key{se.Number, e.Number}] {
+				if at := nameInTitle(have, e.Name); at != "" && at != c {
+					sameName = append(sameName, c+"="+at)
+					continue
+				}
+			}
 			if _, known := fits[se.Number]; e.Compilation && known && real[se.Number] == 0 {
 				keep = true // the season of the title has only names of episodes: the video of the whole season replaces them (see fillEpisodes)
 			} else if e.Compilation && known {
@@ -142,6 +151,9 @@ func keepWhatFits(j *job, have model.Title) (notes []string) {
 	}
 	if len(videoKept) > 0 {
 		notes = append(notes, "season "+strings.Join(videoKept, ", ")+": found the video of the whole season, the title has the season with its own episodes, not replaced (a reimport replaces it when they are incomplete)")
+	}
+	if len(sameName) > 0 {
+		j.info = append(j.info, "found under another number, the title has them already (by their names), not added: "+strings.Join(sameName, ", "))
 	}
 	if len(handmade) > 0 {
 		notes = append(notes, "found, but their season in the catalog has episodes of another length (compilations, put together by hand?), not added: "+strings.Join(handmade, ", "))
@@ -237,4 +249,62 @@ func dropUnlinked(seasons []titles.Season, ids *[]int, recs []prehraj.Result) ([
 	}
 	*ids = keptIDs
 	return out, recs
+}
+
+// sameEpisodeName tells whether two names of episodes are the same episode: the same words (without diacritics, the numbers before the
+// name left out), or the words of the shorter one all in the longer one ("15. Jak varili sipkovy caj" of "Jak Křemílek a Vochomůrka
+// vařili šípkový čaj"). A short name (fewer than three words) has to be the same: two words are in many names.
+func sameEpisodeName(a, b string) bool {
+	wa, wb := epNameWords(a), epNameWords(b)
+	if len(wa) == 0 || len(wb) == 0 {
+		return false
+	}
+	if strings.Join(wa, " ") == strings.Join(wb, " ") {
+		return true
+	}
+	if len(wa) > len(wb) {
+		wa, wb = wb, wa
+	}
+	if len(wa) < 3 {
+		return false
+	}
+	set := map[string]bool{}
+	for _, w := range wb {
+		set[w] = true
+	}
+	for _, w := range wa {
+		if !set[w] {
+			return false
+		}
+	}
+	return true
+}
+
+// epNameWords are the words of a name of an episode without diacritics, the numbers before it left out ("15.", "Díl 3").
+func epNameWords(name string) []string {
+	ws := strings.FieldsFunc(prehraj.Fold(name), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	for len(ws) > 0 && (isNumber(ws[0]) || ws[0] == "dil") {
+		ws = ws[1:]
+	}
+	return ws
+}
+
+func isNumber(s string) bool {
+	_, err := strconv.Atoi(s)
+	return err == nil
+}
+
+// nameInTitle returns the code of the episode of the title (with a recording, or known by name) that has the name, "" when none has.
+func nameInTitle(have model.Title, name string) string {
+	if fallbackName(name) {
+		return ""
+	}
+	for _, se := range have.Seasons {
+		for _, e := range se.Episodes {
+			if e.Name != nil && !fallbackName(*e.Name) && sameEpisodeName(*e.Name, name) {
+				return code(se.Number, e.Number)
+			}
+		}
+	}
+	return ""
 }

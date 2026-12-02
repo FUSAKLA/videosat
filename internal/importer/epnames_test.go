@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"videosat/internal/importer/csfd"
+	"videosat/internal/importer/prehraj"
+	"videosat/internal/importer/serialzone"
 	"videosat/internal/importer/tmdb"
 	"videosat/internal/model"
 )
@@ -222,4 +224,28 @@ func TestSearchNamesOfAddsTheShortFormOfALongSeriesName(t *testing.T) {
 	assert.Equal(t, []string{"Pat a Mat"}, searchNamesOf(model.Title{Type: model.TypeSeries, Name: "Pat a Mat"}))
 	assert.Equal(t, []string{"Doraemon: Nobita's Dinosaur"}, searchNamesOf(model.Title{Type: model.TypeFilm, Name: "Doraemon: Nobita's Dinosaur"}), "a film gets no short form")
 	assert.Equal(t, []string{"Něco aneb Cokoli"}, searchNamesOf(model.Title{Type: model.TypeFilm, Name: "Něco aneb Cokoli"}))
+}
+
+// fakeLister is SerialZone with one series.
+type fakeLister struct {
+	slug  string
+	asked []string
+}
+
+func (f *fakeLister) Episodes(_ context.Context, slug string, _ int) (serialzone.List, error) {
+	f.asked = append(f.asked, slug)
+	if slug != f.slug {
+		return serialzone.List{}, serialzone.ErrNotFound
+	}
+	return serialzone.List{EpisodeMin: 25, Episodes: []serialzone.Episode{{Season: 1, Number: 1, Name: "Jak se Beruška topila"}, {Season: 1, Number: 2, Name: "Jak se šly ploštice koupat"}}}, nil
+}
+
+func TestEpisodeNamesFallBackToSerialZone(t *testing.T) {
+	p, _ := newTestPipeline(t, &fakeSink{})
+	sz := &fakeLister{slug: "ferda-mravenec"}
+	p.sz = sz
+	w := Wanted{Want: prehraj.Want{Name: "Ferdy die Ameise", Title: "Ferda Mravenec", Kind: "series", Year: 1984}}
+	names := p.episodeNames(w)
+	assert.Equal(t, "Jak se Beruška topila", names[prehraj.Episode{Season: 1, Number: 1}])
+	assert.Equal(t, []string{"ferda-mravenec"}, sz.asked, "the title of the catalog first")
 }

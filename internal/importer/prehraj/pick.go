@@ -358,8 +358,14 @@ func resolution(r Result) int {
 
 // rank puts the best recording first: first those that are not a mistake (a trailer, another length than the copies), then by
 // language (czech: Czech without EN/SK, then no language marked, then the rest), then by the larger picture, then by size and quality.
-func rank(rs []Result, wantDub, czech bool) []Result {
+//
+// knownSec is the length the recordings should have as a database gives it (seconds, 0 = not known): a copy much shorter or longer is
+// a cut one or another thing, and goes after the copies of the right length. Without it the copies are compared with each other.
+func rank(rs []Result, wantDub, czech bool, knownSec int) []Result {
 	med := medianDur(rs)
+	if knownSec > 0 {
+		med = knownSec
+	}
 	type keyed struct {
 		r    Result
 		bad  bool

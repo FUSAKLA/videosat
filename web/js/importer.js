@@ -5,7 +5,7 @@
   var root = document.getElementById('importer');
   if (!root) return;
   var csrf = root.dataset.csrf, stateURL = root.dataset.state;
-  var URLS = { retry: root.dataset.retry, dismiss: root.dataset.dismiss, accept: root.dataset.accept, discard: root.dataset.discard, pause: root.dataset.pause, pick: root.dataset.pick, top: root.dataset.top };
+  var URLS = { retry: root.dataset.retry, dismiss: root.dataset.dismiss, accept: root.dataset.accept, discard: root.dataset.discard, pause: root.dataset.pause, pick: root.dataset.pick, top: root.dataset.top, dropkept: root.dataset.dropkept };
   var NAME = { import: 'Import', update: 'Aktualizovat', images: 'Aktualizovat', metadata: 'Aktualizovat', links: 'Zkontrolovat odkazy', prehraj: 'Najít na přehraj.to (nahrazeno reimportem)' };
   var WHY = { chosen: 'vybraná', alternative: 'další možnost', other_length: 'jiná délka než díl', other_season: 'řada, kterou seriál nemá (jiný seriál?)', other_year: 'pravděpodobně jiná verze (rok v názvu)', too_short: 'kratší', too_long: 'delší' };
   var STATE = { queued: 'čeká', running: 'běží', paused: 'pozastaveno', failed: 'chyba', review: 'ke kontrole' };
@@ -131,6 +131,10 @@
     if (x.status === 'failed' || x.status === 'review') {
       if (x.kind !== 'import' || x.status === 'review') {
         acts.appendChild(btn('Je to OK', 'accept')).title = 'Výsledek je v pořádku: úloha zmizí a to, co hlásila, se u titulu příště nehlásí. Titul se dál aktualizuje.';
+      }
+      var kept = (x.notes || []).filter(function (n) { return n.kind === 'kept'; })[0];
+      if (x.reimport && x.status === 'review' && kept && kept.count) {
+        acts.appendChild(btn('Smazat nenalezené (' + kept.count + ')', 'dropkept', 'danger')).title = 'Smaže díly, které reimport znovu nenašel (zbytky špatného importu). Jde to vrátit tlačítkem Vrátit reimport u titulu.';
       }
       if (x.kind === 'import') {
         acts.appendChild(btn('Zahodit', 'discard', 'danger')).title = x.created ? 'Vzdát import: úloha zmizí a titul, který import založil, se smaže' : 'Vzdát import: úloha zmizí';
@@ -374,7 +378,7 @@
     });
   }
   function say(text, bad) { toast(text, bad); }
-  var DONE = { retry: 'Zařazeno znovu: ', pause: 'Pozastaveno: ', dismiss: 'Odebráno z fronty: ', accept: 'Odsouhlaseno: ', discard: 'Zahozeno: ', top: 'Na začátek fronty: ' };
+  var DONE = { retry: 'Zařazeno znovu: ', pause: 'Pozastaveno: ', dismiss: 'Odebráno z fronty: ', accept: 'Odsouhlaseno: ', discard: 'Zahozeno: ', top: 'Na začátek fronty: ', dropkept: 'Smazány nenalezené díly: ' };
   // the titles the selected imports made (retrying or discarding such an import deletes the title)
   function madeTitles(ids) {
     return data.tasks.filter(function (x) { return ids.indexOf(x.id) >= 0 && x.created; }).map(function (x) { return x.label; });
@@ -386,6 +390,10 @@
       var q = made.length ? 'Zahodit ' + (ids.length > 1 ? ids.length + ' importů' : 'import') + '? Smaže se i titul, který import založil: ' + names + '. Nejde to vrátit.'
         : 'Zahodit ' + (ids.length > 1 ? ids.length + ' vybraných položek' : 'položku') + '? Úloha zmizí z fronty.';
       window.askConfirm(q, 'Zahodit').then(function (ok) { if (ok) run(); });
+      return;
+    }
+    if (kind === 'dropkept') {
+      window.askConfirm('Smazat díly, které reimport znovu nenašel? Jde to vrátit tlačítkem „Vrátit reimport“ u titulu.', 'Smazat').then(function (ok) { if (ok) run(); });
       return;
     }
     if (kind === 'retry' && made.length) {

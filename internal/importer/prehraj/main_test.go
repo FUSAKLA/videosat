@@ -136,7 +136,7 @@ func TestRankPrefersDubbedHigherQualityAndTypicalDuration(t *testing.T) {
 		{Title: "Film CZ dabing", MB: 300, Dur: 5500},
 		{Title: "Film CZ dabing 1080p", MB: 2000, Dur: 1200}, // a different duration than the others
 	}
-	got := rank(rs, true, true)
+	got := rank(rs, true, true, 0)
 	if got[0].Title != "Film CZ dabing 720p" {
 		t.Errorf("the first should be the dubbed 720p, got %q", got[0].Title)
 	}
@@ -508,5 +508,11 @@ func TestPlausibleEpisodeUsesTheYearAndTheUsualLength(t *testing.T) {
 	plain := Want{Name: "X"}
 	if !plain.plausibleEpisode(Result{Title: "X 1960", Dur: 99999}) {
 		t.Error("bez roku a délky se nic nevyřazuje")
+	}
+}
+
+func TestSearchPathHasNoSlash(t *testing.T) {
+	if got := searchPath("Šmoulové Modrý měsíc / Nat zachraňuje Azraela"); got != "%C5%A0moulov%C3%A9%20Modr%C3%BD%20m%C4%9Bs%C3%ADc%20Nat%20zachra%C5%88uje%20Azraela" {
+		t.Errorf("searchPath: %q", got)
 	}
 }

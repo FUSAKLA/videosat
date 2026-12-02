@@ -513,6 +513,21 @@ paths:
         "200": { description: How many were accepted, content: { application/json: { schema: { type: object, properties: { accepted: { type: integer } } } } } }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/wanted/drop-kept:
+    post:
+      summary: Deletes the episodes the given reimports did not find again ("Smazat nenalezené")
+      description: >
+        For reimports in the review that note episodes they did not find again ("kept as they were"), those episodes are deleted (a
+        season left empty too) and the reimports leave the list. Undoing the reimport (POST /titles/{id}/undo-reimport) brings them back.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [keys], properties: { keys: { type: array, items: { type: string } } } }
+      responses:
+        "200": { description: "handled: how many reimports were handled" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/wanted/discard:
     post:
       summary: Gives imports up ("Zahodit")
@@ -801,6 +816,19 @@ paths:
         "204": { description: Cancelled and deleted }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/titles/{id}/undo-reimport:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    post:
+      summary: Puts the title back as it was before its last reimport (seasons, episodes, links, names, lengths, images)
+      description: >
+        A reimport keeps the title as it was (one snapshot per title, the latest, for 30 days) together with the images it replaced.
+        This restores it; the images the reimport brought and nothing uses any more are deleted and the snapshot goes.
+      responses:
+        "204": { description: Restored }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: The title has no reimport to undo (no_snapshot) }
   /api/v1/config:
     get:
       summary: Application settings (limits, timeouts, importer and downloader parameters; no secrets) with defaults and what the running server uses

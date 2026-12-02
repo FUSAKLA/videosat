@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"videosat/internal/importer/dafilms"
 	"videosat/internal/importer/firecrawl"
 	"videosat/internal/importer/prehraj"
+	"videosat/internal/importer/serialzone"
 	"videosat/internal/importer/titles"
 	"videosat/internal/importer/tmdb"
 	"videosat/internal/model"
@@ -69,9 +71,12 @@ type Pipeline struct {
 	ph      *prehraj.Client
 	sink    Sink
 	catalog *CatalogView
-	ctx     context.Context                  // set by Start; the work of the stages ends with it
-	langs   func(page string) []string       // the audio languages of a recording (replaced in tests)
-	csfd    csfdReader                       // the pages of ČSFD, for the entries made from a link to ČSFD
+	ctx     context.Context            // set by Start; the work of the stages ends with it
+	langs   func(page string) []string // the audio languages of a recording (replaced in tests)
+	csfd    csfdReader                 // the pages of ČSFD, for the entries made from a link to ČSFD
+	sz      episodeLister              // SerialZone: the names of the episodes neither ČSFD nor TMDB list (nil: not asked)
+	szMu    sync.Mutex
+	szSeen  map[string]szAnswer              // the lists of SerialZone read (by slug): one search reads a page once
 	tmdb    atomic.Pointer[tmdb.Client]      // nil: the directors are not looked up; replaceable while running (SetTMDBKey)
 	enabled atomic.Bool                      // the switch of the importer (SetEnabled)
 	fc      atomic.Pointer[firecrawl.Client] // nil: no web search for titles prehraj.to does not know (SetFirecrawlKey)
@@ -105,7 +110,7 @@ func NewPipeline(cfg Config, sink Sink, log *Log) *Pipeline {
 	ph := prehraj.NewClient(cfg.PrehrajDelay, filepath.Join(cfg.Dir, "cache"))
 	ph.Logf = log.Printf
 	ph.Debugf = log.Debugf
-	p := &Pipeline{cfg: cfg, log: log, inflight: map[string]bool{}, ph: ph, sink: sink, catalog: NewCatalogView(sink), ctx: context.Background(), csfd: csfd.NewClient(),
+	p := &Pipeline{cfg: cfg, log: log, inflight: map[string]bool{}, ph: ph, sink: sink, catalog: NewCatalogView(sink), ctx: context.Background(), csfd: csfd.NewClient(), sz: serialzone.NewClient(),
 		dafQ: make(chan task, 1024), phQ: make(chan task, 1024), jobs: make(chan job, 1024)}
 	p.loadIx = func(ctx context.Context) (*dafilms.Index, error) {
 		return dafilms.LoadIndex(dafilms.Options{Ctx: ctx, Dir: cfg.Dir, Delay: cfg.DAFilmsDelay, Progress: log.Printf})
@@ -631,7 +636,9 @@ func (p *Pipeline) fillExisting(j job, have model.Title, img *Images, tm tmdb.Re
 
 // Replacer is implemented by a sink that can put new recordings into a title of the catalog (StoreSink does), for a reimport.
 type Replacer interface {
-	Replace(ctx context.Context, id int64, found titles.Title, img *Images) (changed, notes []string, err error)
+	// Replace returns the images it replaced without deleting them: they stay with the snapshot of the title until the reimport cannot be
+	// undone any more.
+	Replace(ctx context.Context, id int64, found titles.Title, img *Images) (changed, notes, dropped []string, err error)
 }
 
 // replaceExisting puts what a reimport found into the title: the links, the images made from the recordings and the length of the
@@ -643,7 +650,12 @@ func (p *Pipeline) replaceExisting(j job, have model.Title, img *Images, tm tmdb
 		p.fail(j.w, errors.New("this catalog cannot replace the content of a title"))
 		return
 	}
-	changed, more, err := r.Replace(p.ctx, have.ID, j.title, img)
+	p.pruneSnapshots()
+	if err := p.takeSnapshot(have); err != nil {
+		p.log.Warnf("%s: the snapshot before the reimport: %v (it cannot be undone)", j.w.DisplayName(), err)
+	}
+	changed, more, dropped, err := r.Replace(p.ctx, have.ID, j.title, img)
+	p.keepDropped(have.ID, dropped)
 	notes = append(notes, more...)
 	if msg := img.Errors(); msg != "" {
 		notes = append(notes, msg)
@@ -940,7 +952,109 @@ func (p *Pipeline) webPages(query string) []string {
 // episodeNames are the names of the episodes ČSFD lists for a series made from a ČSFD link (nil without one): the missing episodes
 // are looked up by them. It reads the page of the series and of its seasons.
 func (p *Pipeline) episodeNames(w Wanted) map[prehraj.Episode]string {
-	if w.Kind != "series" || !csfdLink(w.Link) || p.csfd == nil {
+	if w.Kind != "series" {
+		return nil
+	}
+	if names := p.episodeNamesCSFD(w); len(names) > 0 {
+		return names
+	}
+	if names := p.episodeNamesTMDB(w); len(names) > 0 { // ČSFD lists no episodes of some series (Ferda Mravenec): TMDB may
+		return names
+	}
+	return p.episodeNamesSerialZone(w)
+}
+
+// episodeNamesSerialZone reads the names of the episodes on SerialZone, from the page made of the name of the series (the title in the
+// catalog, then the name searched for); the year tells another series of the name.
+func (p *Pipeline) episodeNamesSerialZone(w Wanted) map[prehraj.Episode]string {
+	list, ok := p.serialZoneList(w)
+	if !ok {
+		return nil
+	}
+	out := map[prehraj.Episode]string{}
+	for _, e := range list.Episodes {
+		out[prehraj.Episode{Season: e.Season, Number: e.Number}] = e.Name
+	}
+	p.log.Debugf("%s: %d names of episodes from SerialZone", w.DisplayName(), len(out))
+	return out
+}
+
+type szAnswer struct {
+	list serialzone.List
+	ok   bool
+}
+
+// serialZoneList reads the list of episodes of the series on SerialZone, from the page made of its name (the title in the catalog, then
+// the name searched for); the year tells another series of the name. A page is read once per run of the importer.
+func (p *Pipeline) serialZoneList(w Wanted) (serialzone.List, bool) {
+	if p.sz == nil {
+		return serialzone.List{}, false
+	}
+	for _, name := range []string{w.DisplayName(), w.Name} {
+		slug := prehraj.Slug(name)
+		if slug == "" {
+			continue
+		}
+		key := slug + "|" + strconv.Itoa(w.Year)
+		p.szMu.Lock()
+		a, seen := p.szSeen[key]
+		p.szMu.Unlock()
+		if !seen {
+			list, err := p.sz.Episodes(p.ctx, slug, w.Year)
+			if err != nil && !errors.Is(err, serialzone.ErrNotFound) {
+				p.log.Warnf("episodes of %q on SerialZone: %v", w.DisplayName(), err)
+			}
+			a = szAnswer{list, err == nil}
+			p.szMu.Lock()
+			if p.szSeen == nil {
+				p.szSeen = map[string]szAnswer{}
+			}
+			p.szSeen[key] = a
+			p.szMu.Unlock()
+		}
+		if a.ok {
+			return a.list, true
+		}
+	}
+	return serialzone.List{}, false
+}
+
+// episodeNamesTMDB reads the Czech names of the episodes of all seasons on TMDB (the id of the entry, or the one its names find).
+func (p *Pipeline) episodeNamesTMDB(w Wanted) map[prehraj.Episode]string {
+	client := p.tmdb.Load()
+	if client == nil {
+		return nil
+	}
+	id := w.TMDB
+	if id == 0 {
+		found, err := client.MatchID(p.ctx, tmdb.Query{Series: true, Names: append([]string{w.Name}, w.Aka...), Year: w.Year})
+		if err != nil {
+			return nil
+		}
+		id = found
+	}
+	seasons, err := client.Seasons(p.ctx, id)
+	if err != nil {
+		p.log.Warnf("episodes of %q on TMDB: %v", w.DisplayName(), err)
+		return nil
+	}
+	out := map[prehraj.Episode]string{}
+	for sn := range seasons {
+		eps, err := client.SeasonEpisodes(p.ctx, id, sn)
+		if err != nil {
+			continue
+		}
+		for n, e := range eps {
+			out[prehraj.Episode{Season: sn, Number: n}] = e.Name
+		}
+	}
+	p.log.Debugf("%s: %d names of episodes from TMDB", w.DisplayName(), len(out))
+	return out
+}
+
+// episodeNamesCSFD reads the names of the episodes on the page of the series on ČSFD and the pages of its seasons.
+func (p *Pipeline) episodeNamesCSFD(w Wanted) map[prehraj.Episode]string {
+	if !csfdLink(w.Link) || p.csfd == nil {
 		return nil
 	}
 	show, err := p.csfd.Title(p.ctx, w.Link)

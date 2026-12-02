@@ -28,7 +28,7 @@ func TestStoreSinkReplacePutsTheNewRecordingIntoAFilmAndKeepsWhatTheOwnerSet(t *
 
 	e.writeImages(t, 22, true, true)
 	run := 95
-	changed, notes, err := e.sink.Replace(ctx, id, titles.Title{Type: "film", URL: "https://prehraj.to/right/bbbbbbbbbbbb", RuntimeMin: &run,
+	changed, notes, dropped, err := e.sink.Replace(ctx, id, titles.Title{Type: "film", URL: "https://prehraj.to/right/bbbbbbbbbbbb", RuntimeMin: &run,
 		Description: "jiný popis", Meta: &titles.Meta{PosterID: 22}}, e.images(t))
 	require.NoError(t, err)
 	assert.Empty(t, notes)
@@ -43,8 +43,10 @@ func TestStoreSinkReplacePutsTheNewRecordingIntoAFilmAndKeepsWhatTheOwnerSet(t *
 	assert.Equal(t, []string{"moje"}, got.Tags)
 	assert.NotEqual(t, *before.PosterFile, *got.PosterFile)
 	assert.NotEqual(t, *before.PreviewFile, *got.PreviewFile)
+	assert.ElementsMatch(t, []string{*before.PosterFile, *before.PreviewFile}, dropped, "the old images are given back, kept for an undo")
+	e.sink.DropMedia(ctx, dropped...)
 	media, _ := e.store.ListMedia(ctx)
-	assert.Len(t, media, 2, "the old images are deleted")
+	assert.Len(t, media, 2, "the old images go when the reimport cannot be undone any more")
 }
 
 func TestStoreSinkReplaceMatchesEpisodesByNumberAndKeepsTheOnesNotFound(t *testing.T) {
@@ -61,7 +63,7 @@ func TestStoreSinkReplaceMatchesEpisodesByNumberAndKeepsTheOnesNotFound(t *testi
 		{Number: 1, Episodes: []titles.Episode{{Number: 1, Name: "Krtek a kalhotky", URL: "https://prehraj.to/new/1"}, {Number: 2, Name: "Díl 2", URL: "https://prehraj.to/new/2"}}},
 		{Number: 2, Episodes: []titles.Episode{{Number: 1, Name: "Krtek v zimě", URL: "https://prehraj.to/new/21"}}},
 	}, Meta: &titles.Meta{FilmIDs: []int{1, 2, 3}}}
-	changed, notes, err := e.sink.Replace(ctx, id, found, e.images(t))
+	changed, notes, _, err := e.sink.Replace(ctx, id, found, e.images(t))
 	require.NoError(t, err)
 	assert.Contains(t, changed, "2 episodes")
 	assert.Contains(t, changed, "1 new episodes", "a season the title did not have is added")

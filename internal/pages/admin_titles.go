@@ -192,6 +192,8 @@ type titleEditData struct {
 	Limits                  map[string]string
 	Collections             []string // the existing collections (suggestions)
 	Types                   []Btn
+	// UndoAt is when the last reimport of the title was, when it can be undone ("" otherwise)
+	UndoAt string
 	// the local video of the title (shown when local videos are on)
 	CanDownload bool
 	DL          db.LocalSummary
@@ -278,6 +280,11 @@ func (p *Pages) editData(r *http.Request, sid string, id int64, f titleForm) (ti
 	d := titleEditData{adminBase: p.base(r, sid, "Titul", "titles"), ID: id, Form: f, IsSeries: f.Type == model.TypeSeries, CanRescan: p.importer() != nil, CanDirectors: p.importer() != nil && p.importer().CanLookupDirectors(), Limits: p.limitHints(), Collections: p.Catalog.Snapshot().Collections()}
 	if id == 0 && p.importer() != nil { // adding a title by hand is a tab of the Add page
 		d.Active = "importer-add"
+	}
+	if id != 0 && p.importer() != nil {
+		if at, ok := p.importer().ReimportSnapshot(id); ok {
+			d.UndoAt = at.Local().Format("2. 1. 15:04")
+		}
 	}
 	var err error
 	if d.Posters, d.MorePosters, err = p.mediaChoices(r, id, model.KindPoster, f.PosterFile); err != nil {
@@ -691,6 +698,26 @@ func (p *Pages) titleReset(w http.ResponseWriter, r *http.Request, sid string) {
 	}
 	if p.reloadOrFail(w, r, sid) {
 		redirectOK(w, r, "/admin/titles/"+itoa(id), "Rozkoukanost vynulována")
+	}
+}
+
+// titleUndoReimport puts the title back as it was before its last reimport.
+func (p *Pages) titleUndoReimport(w http.ResponseWriter, r *http.Request, sid string) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if p.importer() == nil {
+		p.notFound(w, r, sid)
+		return
+	}
+	if err := p.importer().UndoReimport(r.Context(), id); err != nil {
+		if errors.Is(err, importer.ErrNoSnapshot) {
+			redirectErr(w, r, "/admin/titles/"+itoa(id), "Titul nemá reimport, který by šlo vrátit.")
+			return
+		}
+		p.serverError(w, r, sid, err)
+		return
+	}
+	if p.reloadOrFail(w, r, sid) {
+		redirectOK(w, r, "/admin/titles/"+itoa(id), "Reimport vrácen, titul je jako před ním")
 	}
 }
 
